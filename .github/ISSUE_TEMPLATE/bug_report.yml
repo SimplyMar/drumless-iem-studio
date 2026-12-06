@@ -1,0 +1,22 @@
+name: Bug report
+description: Report a reproducible problem with setup, playback, timing, or export
+body:
+  - type: input
+    id: version
+    attributes:
+      label: Drumless IEM Studio version
+      placeholder: v0.2.1
+    validations:
+      required: true
+  - type: textarea
+    id: problem
+    attributes:
+      label: Steps and expected result
+      description: Tell us what you did, what you heard or saw, and what you expected.
+    validations:
+      required: true
+  - type: textarea
+    id: environment
+    attributes:
+      label: Environment and supporting details
+      description: Include your Windows version. For GPU issues add your NVIDIA GPU and driver. For output issues add the Windows device name. For timing issues add a timestamp. You can paste a relevant part of the Activity or setup log with personal paths removed.

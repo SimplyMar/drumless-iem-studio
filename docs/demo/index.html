@@ -1,0 +1,95 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Drumless IEM Studio · Carefree</title>
+  <script src="https://cdn.jsdelivr.net/npm/gsap@3.14.2/dist/gsap.min.js"></script>
+  <style>
+    * { box-sizing: border-box; }
+    html, body { margin: 0; background: #181819; overflow: hidden; }
+    #demo {
+      position: relative; width: 1920px; height: 1080px; overflow: hidden;
+      color: #f7ecdb; font-family: "Segoe UI", system-ui, sans-serif;
+      background: radial-gradient(ellipse at 20% 90%, #302722, transparent 62%), #191a1c;
+    }
+    .ground { position: absolute; inset: 0; background: center / cover url("media/studio.webp");
+      filter: blur(48px) brightness(.36) sepia(.25); transform: scale(1.12); }
+    .surface { position: absolute; left: 112px; top: 39px; width: 1696px; height: 882px;
+      overflow: hidden; border-radius: 13px; outline: 1px solid #ffffff22;
+      box-shadow: 0 28px 73px #0009; }
+    .capture { position: absolute; inset: 0; width: 1696px; height: 882px; transform-origin: 0 0; }
+    #opening { position: absolute; inset: 0; overflow: hidden; }
+    #close-wave { position: absolute; width: 2330px; height: 1210px; left: 34px; top: -235px;
+      background: center / cover url("media/studio.webp"); }
+    #studio, #output, #split, #session, #closer, .caption { visibility: hidden; }
+    #opening-copy { visibility: visible; }
+    .beam { position: absolute; left: 300px; top: 70px; height: 607px; width: 3px;
+      background: #ffca70; box-shadow: 0 0 17px #ffc664bb; transform-origin: top; }
+    .caption { position: absolute; top: 942px; left: 0; width: 1920px; text-align: center;
+      color: #f5eadd; font-size: 47px; font-weight: 510; line-height: 1.1; }
+    #credit { position: absolute; top: 994px; left: 0; width: 1920px; text-align: center;
+      color: #c7b9a8; font-size: 29px; }
+    #closer { position: absolute; inset: 0; display: grid; place-items: center; overflow: hidden; }
+    #closer::before { content: ""; position: absolute; inset: 0;
+      background: linear-gradient(#191a1a61,#191a1ad9); }
+    .wordmark { position: relative; display:flex; align-items:center; gap:16px; font-size:49px; }
+    .glyph { display:flex; gap: 4px; align-items:center; justify-content:center;
+      width:55px; height:55px; background:#efb765; border-radius:11px; }
+    .glyph i { background:#33271e; width:4px; border-radius:4px; height:15px; }
+    .glyph i:nth-child(2) { height:28px; }
+    .glyph i:nth-child(3) { height:21px; }
+    .glyph i:nth-child(4) { height:10px; }
+  </style>
+</head>
+<body>
+  <main id="demo" data-composition-id="drumless-demo" data-width="1920" data-height="1080" data-duration="17">
+    <div class="ground" aria-hidden="true"></div>
+    <div class="surface">
+      <div id="opening">
+        <div id="close-wave" role="img" aria-label="Carefree backing, drum, click, and cue lanes"></div>
+        <div class="beam"></div>
+      </div>
+      <img id="studio" class="capture" src="media/studio.webp" alt="Full studio and mixer">
+      <img id="output" class="capture" src="media/output.webp" alt="Output device dropdown">
+      <img id="split" class="capture" src="media/live-split.webp" alt="Live Split IEM routing">
+      <img id="session" class="capture" src="media/session.webp" alt="Save and open session menu">
+    </div>
+    <div id="opening-copy" class="caption">Count in. Play the part.</div>
+    <div id="mix-copy" class="caption">Drumless backing, click, and voice cues.</div>
+    <div id="output-copy" class="caption">Pick your headphones or interface.</div>
+    <div id="split-copy" class="caption">Backing to FOH. Your full mix to your ears.</div>
+    <div id="session-copy" class="caption">Save once. Reopen your mix and playhead.</div>
+    <div id="closer">
+      <div class="wordmark"><span class="glyph" aria-hidden="true"><i></i><i></i><i></i><i></i></span>Drumless IEM Studio</div>
+    </div>
+    <div id="credit">Music “Carefree” by Kevin MacLeod · CC BY 4.0</div>
+    <audio id="carefree-mix" src="media/carefree-iem.mp3" data-start="0" data-duration="17" data-track-index="1" data-volume="1"></audio>
+  </main>
+  <script>
+    window.__timelines = window.__timelines || {};
+    window.__duration = 17;
+    const timeline = gsap.timeline({ paused: true });
+    timeline.fromTo(".beam", { x: 0 }, { x: 260, duration: 3.15, ease: "none" }, 0);
+    timeline.to("#close-wave", { x: -98, duration: 3.24, ease: "power1.in" }, 0);
+    timeline.to(".beam", { scaleY: .08, duration: .17, ease: "power2.in" }, 3.07);
+    timeline.set(["#opening", "#opening-copy"], { visibility: "hidden" }, 3.24);
+    timeline.set(["#studio", "#mix-copy"], { visibility: "visible" }, 3.24);
+    timeline.fromTo("#studio", { scale: 1.1, x: -49, y: -28 }, { scale: 1.006, x: -2, y: -1, duration: 3.81, ease: "power2.out" }, 3.24);
+    timeline.set(["#studio", "#mix-copy"], { visibility: "hidden" }, 7.05);
+    timeline.set(["#output", "#output-copy"], { visibility: "visible" }, 7.05);
+    timeline.fromTo("#output", { scale: 1.18, x: -295, y: -3 }, { scale: 1.25, x: -420, y: -9, duration: 2.7, ease: "power1.out" }, 7.05);
+    timeline.set(["#output", "#output-copy"], { visibility: "hidden" }, 9.75);
+    timeline.set(["#split", "#split-copy"], { visibility: "visible" }, 9.75);
+    timeline.fromTo("#split", { scale: 1.26, x: -426, y: -9 }, { scale: 1.125, x: -207, y: -95, duration: 3.08, ease: "power2.inOut" }, 9.75);
+    timeline.set(["#split", "#split-copy"], { visibility: "hidden" }, 12.83);
+    timeline.set(["#session", "#session-copy"], { visibility: "visible" }, 12.83);
+    timeline.fromTo("#session", { scale: 1.29, x: -467, y: -6 }, { scale: 1.21, x: -327, y: -2, duration: 2.82, ease: "power2.out" }, 12.83);
+    timeline.set(["#session-copy", "#credit"], { visibility: "hidden" }, 15.65);
+    timeline.set("#closer", { visibility: "visible" }, 15.65);
+    timeline.to(".surface", { scale: .96, duration: .58, ease: "power2.out" }, 15.65);
+    timeline.fromTo(".wordmark", { y: 40, scale: 1.06 }, { y: 0, scale: 1, duration: .44, ease: "power3.out" }, 15.65);
+    timeline.to(".wordmark", { x: 0, duration: .91 }, 16.09);
+    window.__timelines["drumless-demo"] = timeline;
+  </script>
+</body>
+</html>

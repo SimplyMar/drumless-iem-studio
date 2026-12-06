@@ -1,42 +1,74 @@
 # Drumless IEM Studio
 
-A Windows practice and monitoring app for drummers. Import one YouTube video or a local WAV, FLAC, or MP3. The studio separates the track, builds a click from detected beats, and speaks English section cues.
+**A Windows practice desk for drummers.** Turn a song into a drumless backing track, a tempo-mapped click, and spoken cues. Keep them together in your headphones or export them to REAPER.
 
-## Run the Windows release
+[**Download Windows Setup**](https://github.com/SimplyMar/drumless-iem-studio/releases/download/v0.2.1/Drumless-IEM-Studio-Setup-0.2.1-win-x64.exe) · [Releases](https://github.com/SimplyMar/drumless-iem-studio/releases) · [Video demo](https://github.com/SimplyMar/drumless-iem-studio/releases/download/v0.2.1/Drumless-IEM-Studio-Demo.mp4) · [Listen to the IEM mix](docs/demo/media/carefree-iem.mp3) · [Panduan Bahasa Indonesia](docs/panduan-id.md)
 
-Open **Drumless IEM Studio.exe** in the release folder. Keep the **worker** and **tools** folders beside it. The release includes Python, the AI models, FFmpeg, yt-dlp, and Deno. Imports, caches, and preferences go into **data** beside the executable. Copy the entire folder to keep them together.
+![The Carefree practice session, with backing, original drums, click, voice cues, and monitor mixer](docs/demo/media/studio.webp)
 
-Use Windows x64 with a CUDA capable NVIDIA GPU and driver. Local files work offline. Importing a new YouTube link needs an internet connection.
+## Install on Windows
 
-## Build and keep a rollback point
+1. Download and run **Drumless-IEM-Studio-Setup-0.2.1-win-x64.exe**. The installer is unsigned, so Windows may display a publisher prompt. The release includes SHA-256 checksums.
+2. Choose **Full setup with local AI** to import and process new songs. Setup downloads Python, CUDA libraries, models, and media tools automatically. This option needs Windows 10/11 x64, internet for setup, and an NVIDIA GPU with a CUDA-capable driver. Allow around **15 GB of free space** for downloads, the runtime, and practice sessions.
+3. Launch **Drumless IEM Studio** from Start. You can process local audio offline after setup. Importing from YouTube requires internet.
+4. Choose **Playback of saved sessions** to rehearse existing `.iem` files on a Windows PC without the AI runtime or CUDA.
 
-A source checkout needs Rust with MSVC build tools, uv, FFmpeg, ffprobe, yt-dlp, and Deno. Run `powershell -ExecutionPolicy Bypass -File .\setup-worker.ps1` once to create the Python 3.12 environment and download models. Use `-ModelsOnly` to refresh models in an existing environment. `cargo build --release --locked` builds the developer executable under `target\release`.
+If a download times out, open **Set up or repair local AI** from Start. Find the setup log in `%LOCALAPPDATA%\Drumless IEM Studio\runtime-setup.log`.
 
-For a release, update the version in Cargo.toml, build with Cargo to refresh Cargo.lock, run `cargo test --locked`, and commit the source changes. Run `worker\.venv\Scripts\python.exe .\package-release.py` from the clean checkout. It produces a versioned folder under **releases** and writes the source commit and executable checksums to **release.json**. Tag the verified commit with `git tag -a v<version> -m "Windows release v<version>"`.
+## Your first rehearsal
 
-To use an earlier build, open its executable from its own release folder. To inspect or rebuild an earlier source version, run `git switch --detach v<version>` and switch back to your branch when finished. Keep old release folders to preserve the exact Python packages and model files used by each build.
+| Task | In the app |
+| --- | --- |
+| Load a song | **Session → Import song**. Pick a WAV, FLAC, or MP3, or paste a YouTube link you are authorized to use. Follow progress in **Activity**. |
+| Send audio to your IEM | Plug in your headphones or interface, open **Output**, and select the matching Windows device. In **Stereo Practice**, you hear the monitor mix in both ears. |
+| Change the mix | Backing, original drums, click, and voice have independent faders, mute, and solo. Expand the Music lane to mix bass, vocals, and other instruments individually. |
+| Repeat a passage | Put the playhead at each end and use **Set A**, **Set B**, then **Loop**. Space plays or pauses, and the arrow keys seek by two seconds. |
+| Edit a cue | Select a section flag and choose **Edit marker**, drag a flag to move it, or choose **Add marker** at the playhead. The voice track updates after the edit. |
+| Adjust the pulse | In **Settings**, try **Double-time** if the detector follows the song at half tempo. Settings also control the count-in and separation model. |
+| Save your place | Choose **Session → Save session…**. Reopen it with **Session → Open saved session…**. |
+| Export to REAPER | Choose **Session → Export to Reaper…**. Open the generated `.rpp` and keep the seven WAVs beside it. |
 
-## Practice
+<details>
+<summary>Output and Live Split IEM screenshots</summary>
 
-1. Choose **Session → Import song** to paste a YouTube link or choose an audio file. The **Settings** menu controls audio format, the separation model, and the count-in. Choose **Double-time** when the detector follows the half-time pulse of a song.
-2. Press Space to play or pause. The arrow keys seek two seconds. Select a mixer strip to use **M** for mute or **S** for solo. Expand Music to mix Bass, Vocals and Other separately.
-3. Seek to the start and end of a passage and use **Set A** and **Set B**, then turn on **Loop**.
-4. Select a section flag and choose **Edit marker**, or drag the flag directly. **Add marker** creates a marker at the playhead. Saving or moving a spoken marker regenerates the cue track.
-5. Select your headphones or audio interface from **Output** in the header. Choose **Stereo Practice** for listening. With **Live Split IEM**, the selected output's left channel carries mono backing for FOH. The right channel carries backing, click, cues, and original drums when unmuted.
-6. Choose **Session → Save session…** before switching songs. The `.iem` file contains the rendered tracks, beat grid, markers, playhead, loop, and mixer settings. Use **Session → Open saved session…** to resume from the saved position without reprocessing the song.
-7. Choose **Session → Export to Reaper…** and select a destination. Open the `.rpp` inside its new subfolder. Keep the seven WAVs next to it. The project starts with standalone component stems and reference drums muted.
+![Output dropdown showing available Windows audio devices](docs/demo/media/output.webp)
 
-## Models and file locations
+![Live Split IEM selected with left and right assignments above the mixer](docs/demo/media/live-split.webp)
 
-- [Demucs](https://github.com/facebookresearch/demucs) separates the four stems on CUDA. [Beat This!](https://github.com/CPJKU/beat_this) compares the drum and bass grid with the full mix to cover quiet passages. [All-In-One](https://github.com/mir-aidj/all-in-one) predicts structure from the separated stems using the eight Harmonix checkpoints. Boundaries with uncertain chorus or repeated solo labels appear as Section change.
-- [Piper](https://github.com/OHF-Voice/piper1-gpl) synthesizes English cues using [en_US-lessac-medium](https://huggingface.co/rhasspy/piper-voices/tree/main/en/en_US/lessac/medium). Rust renders clicks, speaks the count on the click, and schedules section and drum cues one detected bar ahead. The app uses a four-beat count-in and uses detected downbeats through the song.
-- Projects use the best audio stream YouTube makes available. WAV and FLAC preserve the decoded source at the chosen PCM settings.
-- Model files live under `worker/models`. Developer builds use `%LOCALAPPDATA%\Drumless IEM Studio` for the cache and settings. Set `DRUMLESS_DATA` to override the data folder, or `DRUMLESS_WORKER` to use another local worker.
-- Use **Activity** for detailed subprocess output. For a terminal run with the default settings, use `cargo run -- --process "<audio path or YouTube URL>" "<export directory>"`.
+With **Live Split IEM**, the selected device uses the **left** channel for mono backing to FOH and the **right** channel for backing, click, cues, and reference drums when unmuted. Route those two channels separately on your audio interface or mixer. Choose **Stereo Practice** for ordinary headphone listening.
 
+</details>
 
-## Example export
+<details>
+<summary>Save and reopen a session</summary>
 
-The validation export used “Carefree” by Kevin MacLeod (incompetech.com), licensed under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). [Composer's track page](https://www.incompetech.com/music/royalty-free/index.html?isrc=USUAN1400037). [YouTube test input](https://www.youtube.com/watch?v=rZWLwz9_7o0).
+![The Session menu with import, open, save, and REAPER export](docs/demo/media/session.webp)
 
-Reaper 7.86 read all seven linked tracks, nine section regions and 326 tempo points. Each exported WAV starts at the same session position and contains 9,976,190 stereo frames at 48 kHz and 24 bits.
+A `.iem` session includes rendered audio, beat and section markers, voice cues, the playhead, loop, and mixer settings. It reopens without the original audio or another AI pass. Long sessions can take several hundred MB. The output device is a separate app preference.
+
+</details>
+
+## Hear and see the output
+
+- [**Carefree IEM mix**](docs/demo/media/carefree-iem.mp3) · A 17-second mix of three actual export tracks. Listen for the spoken count-in followed by the backing track and click.
+- [**Carefree starter session**](https://github.com/SimplyMar/drumless-iem-studio/releases/download/v0.2.1/Carefree-Practice.iem) · Open it directly with **Open saved session…** to try the mixer and timeline.
+- [**Validation results**](docs/validation.md) · REAPER exports, the “Go” break and re-entry timing, and saved-session playback.
+- [**What's new**](CHANGELOG.md) · Changes by version. Earlier Git tags are available for rollback.
+
+“Carefree” by Kevin MacLeod ([original track](https://www.incompetech.com/music/royalty-free/index.html?isrc=USUAN1400037)) is used under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). The demo shortens the original and adds stem separation, a synthesized count-in and click, gain adjustments, and a fade.
+
+## Build from source
+
+Install the Windows x64 Rust MSVC toolchain, Visual C++ Build Tools, uv, FFmpeg with ffprobe, yt-dlp, and Deno. Then run:
+
+~~~powershell
+powershell -ExecutionPolicy Bypass -File .\setup-worker.ps1
+cargo test --locked
+cargo build --release --locked
+~~~
+
+Find the executable in `target\release`. The [installer build guide](installer/README.md) covers Setup.exe builds. Checkout a named Git tag to rebuild an earlier version.
+
+The local worker uses [Demucs](https://github.com/facebookresearch/demucs) for stems, [Beat This!](https://github.com/CPJKU/beat_this) for the beat grid, [All-In-One](https://github.com/mir-aidj/all-in-one) for section suggestions, and [Piper](https://github.com/OHF-Voice/piper1-gpl) with [Lessac](https://huggingface.co/rhasspy/piper-voices/tree/main/en/en_US/lessac/medium) for English cues. The studio schedules section and drum cues one detected bar ahead. Check the first rehearsal against the track and adjust markers if needed.
+
+If you find a timing or output issue, [open an issue](https://github.com/SimplyMar/drumless-iem-studio/issues/new) with the version, audio device, and timestamp or app log. If this helps your practice, a GitHub star helps other drummers find it.

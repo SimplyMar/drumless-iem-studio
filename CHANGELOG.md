@@ -1,0 +1,17 @@
+# Changelog
+
+## 0.2.1
+
+- Added a Windows installer with automatic local AI and tool provisioning, a playback-only option, a Start menu shortcut, and a runtime repair command.
+- The Python worker uses the installed media tools without requiring a system PATH change.
+- Published the project guide, screenshots, sample session, sample mix, and an editable demo.
+
+## 0.2.0
+
+- Added portable sessions that restore rendered audio, playhead, loop, mixer, and markers without rerunning analysis.
+- Moved Session, Settings, and Activity into the main window's menus.
+- Moved Windows audio device enumeration to a background thread so Output opens immediately.
+
+## 0.1.0
+
+- First Windows build with CUDA stem separation, click and spoken cues, IEM routing, output selection, and REAPER export.

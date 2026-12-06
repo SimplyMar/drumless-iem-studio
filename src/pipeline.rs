@@ -218,9 +218,9 @@ fn worker(subcommand: &str) -> Result<Command> {
             .env("TORCH_HOME", directory.join("models/torch"))
             .env("HF_HOME", directory.join("models/huggingface"))
             .env("HF_HUB_OFFLINE", "1");
-        if let Some((_, path)) = bundled_tools_path() {
-            cmd.env("PATH", path);
-        }
+    }
+    if let Some((_, path)) = bundled_tools_path() {
+        cmd.env("PATH", path);
     }
     Ok(cmd)
 }

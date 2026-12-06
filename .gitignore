@@ -5,3 +5,6 @@ __pycache__/
 
 /validation/
 /releases/
+/installer/Output/
+/docs/demo/.hyperframes/
+/docs/demo/renders/
