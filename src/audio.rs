@@ -5,12 +5,26 @@ use cpal::{
     FromSample, SizedSample,
     traits::{DeviceTrait, HostTrait},
 };
+use serde::{Deserialize, Serialize};
 use std::sync::{
     Arc,
     atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::Relaxed},
 };
 
 const NO_SEEK: u64 = u64::MAX;
+
+#[derive(Clone, Copy, Debug, PartialEq, Deserialize, Serialize)]
+pub struct PlaybackProgress {
+    pub cursor: u64,
+    pub loop_a: u64,
+    pub loop_b: u64,
+    pub looping: bool,
+    pub split: bool,
+    pub expanded: bool,
+    pub mute_mask: u32,
+    pub solo_mask: u32,
+    pub gain: [f32; TRACKS],
+}
 
 pub struct Transport {
     pub session: ArcSwapOption<Session>,
@@ -66,6 +80,39 @@ impl Transport {
     pub fn stop(&self) {
         self.playing.store(false, Relaxed);
         self.seek_to(0);
+    }
+
+    pub fn progress(&self) -> PlaybackProgress {
+        PlaybackProgress {
+            cursor: self.cursor.load(Relaxed),
+            loop_a: self.loop_a.load(Relaxed),
+            loop_b: self.loop_b.load(Relaxed),
+            looping: self.looping.load(Relaxed),
+            split: self.split.load(Relaxed),
+            expanded: self.expanded.load(Relaxed),
+            mute_mask: self.mute_mask.load(Relaxed),
+            solo_mask: self.solo_mask.load(Relaxed),
+            gain: self
+                .gain
+                .each_ref()
+                .map(|gain| f32::from_bits(gain.load(Relaxed))),
+        }
+    }
+
+    pub fn restore_progress(&self, progress: PlaybackProgress, frames: u64) {
+        let a = progress.loop_a.min(frames);
+        let b = progress.loop_b.min(frames);
+        self.loop_a.store(a, Relaxed);
+        self.loop_b.store(b, Relaxed);
+        self.looping.store(progress.looping && a < b, Relaxed);
+        self.split.store(progress.split, Relaxed);
+        self.expanded.store(progress.expanded, Relaxed);
+        self.mute_mask.store(progress.mute_mask, Relaxed);
+        self.solo_mask.store(progress.solo_mask, Relaxed);
+        for (gain, stored) in self.gain.iter().zip(progress.gain) {
+            gain.store(stored.to_bits(), Relaxed);
+        }
+        self.seek_to(progress.cursor.min(frames));
     }
 }
 

@@ -1,7 +1,8 @@
 use crate::{
-    audio::{self, OutputDevice, Transport},
+    audio::{self, OutputDevice, PlaybackProgress, Transport},
     export,
     pipeline::{self, Progress, Settings, Source},
+    project,
     session::{self, Audio, COLORS, Marker, NAMES, Session},
 };
 use cpal::traits::StreamTrait;
@@ -28,8 +29,11 @@ const RED: Color32 = Color32::from_rgb(255, 154, 135);
 const HEAD: f32 = 184.0;
 
 enum Event {
+    Outputs(anyhow::Result<Vec<OutputDevice>>),
     Progress(Progress),
     Loaded(anyhow::Result<Box<Session>>),
+    Opened(anyhow::Result<(Box<Session>, PlaybackProgress, PathBuf)>),
+    Saved(anyhow::Result<PathBuf>),
     Cues(anyhow::Result<(Vec<Marker>, Audio)>),
     Export(anyhow::Result<PathBuf>),
 }
@@ -47,12 +51,12 @@ pub struct Studio {
     audio_error: Option<String>,
     audio_events: mpsc::Receiver<String>,
     outputs: Option<anyhow::Result<Vec<OutputDevice>>>,
+    output_scan_pending: bool,
+    output_menu_open: bool,
     tx: mpsc::Sender<Event>,
     rx: mpsc::Receiver<Event>,
     settings: Settings,
-    settings_open: bool,
-    import_open: bool,
-    activity_open: bool,
+    project_path: Option<PathBuf>,
     url: String,
     source: Option<Source>,
     busy: bool,
@@ -108,12 +112,12 @@ impl Studio {
             audio_error: None,
             audio_events,
             outputs: None,
+            output_scan_pending: false,
+            output_menu_open: false,
             tx,
             rx,
             settings,
-            settings_open: false,
-            import_open: false,
-            activity_open: false,
+            project_path: None,
             url: String::new(),
             source: None,
             busy: false,
@@ -138,6 +142,7 @@ impl Studio {
         {
             app.audio_error = Some(format!("{error:#}"));
         }
+        app.scan_outputs(&cc.egui_ctx);
         if let Some(source) = open {
             app.load(&cc.egui_ctx, source);
         }
@@ -167,6 +172,18 @@ impl Studio {
         Ok(())
     }
 
+    fn scan_outputs(&mut self, ctx: &egui::Context) {
+        if self.output_scan_pending {
+            return;
+        }
+        self.output_scan_pending = true;
+        let (tx, ctx) = (self.tx.clone(), ctx.clone());
+        thread::spawn(move || {
+            let _ = tx.send(Event::Outputs(audio::output_devices()));
+            ctx.request_repaint();
+        });
+    }
+
     fn output_menu(&mut self, ui: &mut Ui) {
         let menu = ui.menu_button("Output", |ui| {
             ui.label(format!("Current output: {}", self.device));
@@ -175,11 +192,11 @@ impl Studio {
                 ui.close_menu();
                 return Some((audio::requested_output(None), None));
             }
-            match self.outputs.get_or_insert_with(audio::output_devices) {
-                Ok(devices) if devices.is_empty() => {
+            match &self.outputs {
+                Some(Ok(devices)) if devices.is_empty() => {
                     ui.label("No playback devices found");
                 }
-                Ok(devices) => {
+                Some(Ok(devices)) => {
                     for (index, device) in devices.iter().enumerate() {
                         let duplicates = devices.iter().filter(|d| d.name == device.name).count();
                         let label = if duplicates > 1 {
@@ -194,15 +211,20 @@ impl Studio {
                         }
                     }
                 }
-                Err(error) => {
+                Some(Err(error)) => {
                     ui.colored_label(RED, format!("Could not list outputs: {error}"));
+                }
+                None => {
+                    ui.label("Finding playback devices…");
                 }
             }
             None
         });
-        if menu.inner.is_none() || menu.inner.as_ref().is_some_and(Option::is_some) {
-            self.outputs = None;
+        let open = menu.inner.is_some();
+        if open && !self.output_menu_open {
+            self.scan_outputs(ui.ctx());
         }
+        self.output_menu_open = open;
         if let Some(Some((output, preferred))) = menu.inner {
             match output.and_then(|device| self.switch_output(ui.ctx(), device)) {
                 Ok(()) => {
@@ -232,6 +254,7 @@ impl Studio {
         self.busy = true;
         self.progress = None;
         self.error = None;
+        self.source = None;
         self.notice.clear();
         self.log.clear();
         let (tx, ctx) = (self.tx.clone(), ctx.clone());
@@ -248,13 +271,79 @@ impl Studio {
 
     fn load(&mut self, ctx: &egui::Context, source: Source) {
         self.state.stop();
-        self.import_open = false;
         self.edit = None;
-        self.source = Some(source.clone());
+        let retry = source.clone();
         let settings = self.settings;
         self.task(ctx, move |report| {
             Event::Loaded(pipeline::process(&source, settings, report).map(Box::new))
         });
+        self.source = Some(retry);
+    }
+
+    fn open_project(&mut self, ctx: &egui::Context) {
+        let Some(path) = rfd::FileDialog::new()
+            .set_title("Open IEM session")
+            .add_filter("IEM session", &["iem"])
+            .pick_file()
+        else {
+            return;
+        };
+        self.task(ctx, move |report| {
+            report(Progress {
+                stage: "Opening session",
+                line: path
+                    .file_name()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .into_owned(),
+                fraction: None,
+            });
+            Event::Opened(
+                project::load(&path).map(|(session, progress)| (Box::new(session), progress, path)),
+            )
+        });
+    }
+
+    fn save_project(&mut self, ctx: &egui::Context, session: Arc<Session>, save_as: bool) {
+        let path = self.project_path.clone().filter(|_| !save_as).or_else(|| {
+            rfd::FileDialog::new()
+                .set_title("Save IEM session")
+                .set_file_name("Session.iem")
+                .add_filter("IEM session", &["iem"])
+                .save_file()
+        });
+        let Some(mut path) = path else {
+            return;
+        };
+        if path.extension().is_none() {
+            path.set_extension("iem");
+        }
+        let progress = self.state.progress();
+        self.task(ctx, move |report| {
+            report(Progress {
+                stage: "Saving session",
+                line: path
+                    .file_name()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .into_owned(),
+                fraction: None,
+            });
+            Event::Saved(project::save(&path, &session, progress).map(|()| path))
+        });
+    }
+
+    fn install_session(&mut self, session: Box<Session>) {
+        self.state.install(Arc::from(session));
+        self.source = None;
+        self.project_path = None;
+        self.selected = None;
+        self.edit = None;
+        self.drag = None;
+        self.track = 0;
+        self.zoom = 1.0;
+        self.offset = 0.0;
+        self.export_path = None;
     }
 
     fn export(&mut self, ctx: &egui::Context, session: Arc<Session>) {
@@ -287,6 +376,11 @@ impl Studio {
     fn receive(&mut self) {
         while let Ok(event) = self.rx.try_recv() {
             let result = match event {
+                Event::Outputs(result) => {
+                    self.outputs = Some(result);
+                    self.output_scan_pending = false;
+                    continue;
+                }
                 Event::Progress(progress) => {
                     if self.log.len() >= 300 {
                         self.log.remove(0);
@@ -297,13 +391,19 @@ impl Studio {
                     continue;
                 }
                 Event::Loaded(result) => result.map(|session| {
-                    self.state.install(Arc::from(session));
-                    self.selected = None;
-                    self.drag = None;
-                    self.zoom = 1.0;
-                    self.offset = 0.0;
-                    self.export_path = None;
+                    self.install_session(session);
                     self.notice = "Session ready".into();
+                }),
+                Event::Opened(result) => result.map(|(session, progress, path)| {
+                    let frames = session.frames as u64;
+                    self.install_session(session);
+                    self.state.restore_progress(progress, frames);
+                    self.project_path = Some(path);
+                    self.notice = "Saved session opened".into();
+                }),
+                Event::Saved(result) => result.map(|path| {
+                    self.project_path = Some(path);
+                    self.notice = "Session saved".into();
                 }),
                 Event::Cues(result) => result.map(|(markers, audio)| {
                     if let Some(s) = self.state.session.load_full() {
@@ -363,11 +463,7 @@ impl Studio {
     }
 
     fn keyboard(&self, ctx: &egui::Context, s: &Session) {
-        if ctx.wants_keyboard_input()
-            || self.settings_open
-            || self.import_open
-            || self.edit.is_some()
-        {
+        if ctx.wants_keyboard_input() || self.edit.is_some() {
             return;
         }
         ctx.input(|input| {
@@ -389,6 +485,128 @@ impl Studio {
         });
     }
 
+    fn session_menu(&mut self, ui: &mut Ui, session: Option<&Arc<Session>>) {
+        ui.menu_button("Session", |ui| {
+            ui.set_min_width(190.0);
+            ui.add_enabled_ui(!self.busy, |ui| {
+                ui.menu_button("Import song", |ui| {
+                    ui.set_min_width(330.0);
+                    self.import_form(ui);
+                });
+                if ui.button("Open saved session…").clicked() {
+                    ui.close_menu();
+                    self.open_project(ui.ctx());
+                }
+                ui.separator();
+                ui.add_enabled_ui(session.is_some(), |ui| {
+                    let label = if self.project_path.is_some() {
+                        "Save session"
+                    } else {
+                        "Save session…"
+                    };
+                    if ui.button(label).clicked()
+                        && let Some(session) = session
+                    {
+                        ui.close_menu();
+                        self.save_project(ui.ctx(), session.clone(), false);
+                    }
+                    if self.project_path.is_some()
+                        && ui.button("Save session as…").clicked()
+                        && let Some(session) = session
+                    {
+                        ui.close_menu();
+                        self.save_project(ui.ctx(), session.clone(), true);
+                    }
+                    if ui.button("Export to Reaper…").clicked()
+                        && let Some(session) = session
+                    {
+                        ui.close_menu();
+                        self.export(ui.ctx(), session.clone());
+                    }
+                });
+            });
+        });
+    }
+
+    fn settings_menu(&mut self, ui: &mut Ui) {
+        ui.menu_button("Settings", |ui| {
+            egui::Grid::new("settings-grid")
+                .spacing(vec2(14.0, 7.0))
+                .show(ui, |ui| {
+                    option(
+                        ui,
+                        "Source format",
+                        &mut self.settings.flac,
+                        [(false, "WAV"), (true, "FLAC")],
+                    );
+                    option(
+                        ui,
+                        "Sample rate",
+                        &mut self.settings.rate,
+                        [(44_100, "44.1 kHz"), (48_000, "48 kHz")],
+                    );
+                    option(
+                        ui,
+                        "Bit depth",
+                        &mut self.settings.bits,
+                        [(16, "16-bit"), (24, "24-bit")],
+                    );
+                    option(
+                        ui,
+                        "Count-in",
+                        &mut self.settings.bars,
+                        [(1, "1 bar"), (2, "2 bars")],
+                    );
+                    option(
+                        ui,
+                        "Beat grid",
+                        &mut self.settings.double_time,
+                        [(false, "Detected"), (true, "Double-time")],
+                    );
+                    option(
+                        ui,
+                        "Separation",
+                        &mut self.settings.fine_tuned,
+                        [(false, "HTDemucs"), (true, "Fine-tuned")],
+                    );
+                });
+            ui.label(RichText::new("Applies to the next import.").color(MUTED));
+            if ui.add(action("Save settings")).clicked() {
+                let base = pipeline::root();
+                if let Err(error) = std::fs::create_dir_all(&base).and_then(|_| {
+                    std::fs::write(
+                        base.join("settings.json"),
+                        serde_json::to_vec(&self.settings)?,
+                    )
+                }) {
+                    self.error = Some(format!("Save settings: {error}"));
+                }
+                ui.close_menu();
+            }
+        });
+    }
+
+    fn activity_menu(&self, ui: &mut Ui, label: &str) {
+        ui.menu_button(label, |ui| {
+            if let Some(error) = &self.error {
+                ui.colored_label(RED, error);
+            }
+            if self.log.is_empty() && self.error.is_none() {
+                ui.label("No activity yet");
+            } else {
+                ui.set_max_width(580.0);
+                egui::ScrollArea::vertical()
+                    .max_height(280.0)
+                    .stick_to_bottom(true)
+                    .show(ui, |ui| {
+                        for line in &self.log {
+                            ui.label(mono(line, MUTED));
+                        }
+                    });
+            }
+        });
+    }
+
     fn header(&mut self, ui: &mut Ui, session: Option<&Arc<Session>>) {
         ui.horizontal(|ui| {
             let (r, _) = ui.allocate_exact_size(vec2(30.0, 30.0), Sense::hover());
@@ -405,22 +623,10 @@ impl Studio {
             }
             ui.label(RichText::new("Drumless IEM Studio").size(21.0).strong());
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if ui.button("Settings").clicked() {
-                    self.settings_open = true;
-                }
+                self.activity_menu(ui, "Activity");
+                self.settings_menu(ui);
                 self.output_menu(ui);
-                if ui
-                    .add_enabled(
-                        !self.busy && session.is_some(),
-                        Button::new("Export to Reaper"),
-                    )
-                    .clicked()
-                {
-                    self.export(ui.ctx(), session.unwrap().clone());
-                }
-                if ui.add_enabled(!self.busy, Button::new("Import")).clicked() {
-                    self.import_open = true;
-                }
+                self.session_menu(ui, session);
             });
         });
     }
@@ -530,6 +736,7 @@ impl Studio {
 
     fn arrangement(&mut self, ui: &mut Ui, s: &Arc<Session>) {
         let duration = s.duration();
+        let marker_popup = ui.make_persistent_id("marker-editor");
         ui.horizontal(|ui| {
             ui.add(egui::Label::new(RichText::new(&s.title).size(17.0).strong()).truncate());
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -550,23 +757,20 @@ impl Studio {
                     self.offset = self.time(s) - duration / self.zoom / 2.0;
                 }
                 ui.label(mono(format!("{:.0}×", self.zoom), MUTED));
-                if ui
-                    .add_enabled(
-                        !self.busy && self.selected.is_some(),
-                        Button::new("Edit marker"),
-                    )
-                    .clicked()
-                {
+                let edit_button = ui.add_enabled(
+                    !self.busy && self.selected.is_some(),
+                    Button::new("Edit marker"),
+                );
+                if edit_button.clicked() {
                     let index = self.selected.unwrap();
                     self.edit = Some(Edit {
                         index: Some(index),
                         marker: s.markers[index].clone(),
                     });
+                    ui.memory_mut(|memory| memory.open_popup(marker_popup));
                 }
-                if ui
-                    .add_enabled(!self.busy, Button::new("Add marker"))
-                    .clicked()
-                {
+                let add_button = ui.add_enabled(!self.busy, Button::new("Add marker"));
+                if add_button.clicked() {
                     self.edit = Some(Edit {
                         index: None,
                         marker: Marker {
@@ -576,6 +780,15 @@ impl Studio {
                             drum_event: false,
                         },
                     });
+                    ui.memory_mut(|memory| memory.open_popup(marker_popup));
+                }
+                if let Some(edit) = &self.edit {
+                    let anchor = if edit.index.is_some() {
+                        &edit_button
+                    } else {
+                        &add_button
+                    };
+                    self.marker_editor(ui, s, marker_popup, anchor);
                 }
             });
         });
@@ -709,6 +922,7 @@ impl Studio {
                         index: Some(i),
                         marker: marker.clone(),
                     });
+                    ui.memory_mut(|memory| memory.open_popup(marker_popup));
                 }
                 if !self.busy && response.dragged() {
                     let delta = f64::from(response.drag_delta().x / timeline.width()) * span;
@@ -977,7 +1191,10 @@ impl Studio {
                     .clicked();
                 if load || (edit.lost_focus() && ui.input(|input| input.key_pressed(Key::Enter))) {
                     match pipeline::parse_source(self.url.trim()) {
-                        Ok(source @ Source::Youtube(_)) => self.load(ui.ctx(), source),
+                        Ok(source @ Source::Youtube(_)) => {
+                            ui.close_menu();
+                            self.load(ui.ctx(), source);
+                        }
                         Ok(Source::File(_)) => {
                             self.error =
                                 Some("Enter a YouTube link or choose an audio file.".into())
@@ -992,6 +1209,7 @@ impl Studio {
                         .add_filter("Audio", &["wav", "flac", "mp3"])
                         .pick_file()
                 {
+                    ui.close_menu();
                     self.load(ui.ctx(), Source::File(path));
                 }
                 ui.label(mono("WAV / FLAC / MP3", MUTED));
@@ -1023,9 +1241,7 @@ impl Studio {
                         );
                     }
                 }
-                if ui.button("View activity").clicked() {
-                    self.activity_open = true;
-                }
+                self.activity_menu(ui, "View activity");
             } else {
                 ui.label(
                     RichText::new("Start a practice session")
@@ -1097,11 +1313,6 @@ impl Studio {
                 self.error = Some(error.to_string());
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if (!self.log.is_empty() || self.error.is_some())
-                    && ui.small_button("Activity").clicked()
-                {
-                    self.activity_open = true;
-                }
                 if session.is_some() {
                     ui.label(mono("Space  Play    ← →  Seek    M / S  Mix", MUTED));
                 }
@@ -1109,126 +1320,32 @@ impl Studio {
         });
     }
 
-    fn dialogs(&mut self, ctx: &egui::Context, session: Option<&Arc<Session>>) {
-        if self.import_open {
-            let mut open = true;
-            egui::Window::new("Import audio")
-                .open(&mut open)
-                .collapsible(false)
-                .default_width(470.0)
-                .show(ctx, |ui| self.import_form(ui));
-            self.import_open &= open;
-        }
-        if self.settings_open {
-            let mut open = true;
-            let mut save = false;
-            egui::Window::new("Session settings")
-                .open(&mut open)
-                .collapsible(false)
-                .default_width(355.0)
-                .show(ctx, |ui| {
-                    egui::Grid::new("settings-grid")
-                        .spacing(vec2(24.0, 11.0))
-                        .show(ui, |ui| {
-                            option(
-                                ui,
-                                "Source format",
-                                &mut self.settings.flac,
-                                [(false, "WAV"), (true, "FLAC")],
-                            );
-                            option(
-                                ui,
-                                "Sample rate",
-                                &mut self.settings.rate,
-                                [(44_100, "44.1 kHz"), (48_000, "48 kHz")],
-                            );
-                            option(
-                                ui,
-                                "Bit depth",
-                                &mut self.settings.bits,
-                                [(16, "16-bit"), (24, "24-bit")],
-                            );
-                            option(
-                                ui,
-                                "Count-in",
-                                &mut self.settings.bars,
-                                [(1, "1 bar"), (2, "2 bars")],
-                            );
-                            option(
-                                ui,
-                                "Beat grid",
-                                &mut self.settings.double_time,
-                                [(false, "Detected"), (true, "Double-time")],
-                            );
-                            option(
-                                ui,
-                                "Separation",
-                                &mut self.settings.fine_tuned,
-                                [(false, "HTDemucs"), (true, "Fine-tuned")],
-                            );
-                        });
-                    ui.label(
-                        RichText::new("Applies to the next import. Voice cues use English.")
-                            .color(MUTED),
-                    );
-                    save = ui.add(action("Save settings")).clicked();
-                });
-            if save {
-                let base = pipeline::root();
-                if let Err(error) = std::fs::create_dir_all(&base).and_then(|_| {
-                    std::fs::write(
-                        base.join("settings.json"),
-                        serde_json::to_vec(&self.settings).unwrap(),
-                    )
-                }) {
-                    self.error = Some(format!("Save settings: {error}"));
-                }
-                open = false;
-            }
-            self.settings_open = open;
-        }
-        if self.activity_open {
-            egui::Window::new("Activity")
-                .open(&mut self.activity_open)
-                .default_size([630.0, 310.0])
-                .show(ctx, |ui| {
-                    if let Some(error) = &self.error {
-                        ui.colored_label(RED, error);
-                    }
-                    egui::ScrollArea::vertical()
-                        .stick_to_bottom(true)
-                        .show(ui, |ui| {
-                            for line in &self.log {
-                                ui.label(mono(line, MUTED));
-                            }
-                        });
-                });
-        }
-        if let Some(s) = session
-            && let Some(mut edit) = self.edit.take()
-        {
-            let (mut open, mut apply, mut delete, mut cancel) = (true, false, false, false);
-            egui::Window::new(if edit.index.is_some() {
-                "Edit marker"
-            } else {
-                "Add marker"
-            })
-            .open(&mut open)
-            .collapsible(false)
-            .resizable(false)
-            .show(ctx, |ui| {
+    fn marker_editor(&mut self, ui: &Ui, session: &Arc<Session>, id: Id, anchor: &egui::Response) {
+        let Some(mut edit) = self.edit.take() else {
+            return;
+        };
+        let response = egui::popup::popup_below_widget(
+            ui,
+            id,
+            anchor,
+            egui::popup::PopupCloseBehavior::CloseOnClickOutside,
+            |ui| {
+                ui.set_min_width(230.0);
                 ui.label("Marker name");
                 ui.add(egui::TextEdit::singleline(&mut edit.marker.label).char_limit(52));
                 ui.horizontal(|ui| {
                     ui.label("Position");
                     ui.add(
                         egui::DragValue::new(&mut edit.marker.time)
-                            .range(0.0..=s.duration())
+                            .range(0.0..=session.duration())
                             .speed(0.05)
                             .suffix(" s"),
                     );
-                    ui.checkbox(&mut edit.marker.cue, "Speak one bar early");
                 });
+                ui.checkbox(&mut edit.marker.cue, "Speak one bar early");
+                let mut apply = false;
+                let mut delete = false;
+                let mut cancel = false;
                 ui.horizontal(|ui| {
                     apply = ui
                         .add_enabled(
@@ -1237,25 +1354,31 @@ impl Studio {
                         )
                         .clicked();
                     if edit.index.is_some() {
-                        delete = ui
-                            .add_enabled(!self.busy, Button::new("Delete marker"))
-                            .clicked();
+                        delete = ui.add_enabled(!self.busy, Button::new("Delete")).clicked();
                     }
                     cancel = ui.button("Cancel").clicked();
                 });
-            });
+                (apply, delete, cancel)
+            },
+        );
+        if let Some((apply, delete, cancel)) = response {
             if apply || delete {
-                let mut markers = s.markers.clone();
+                let mut markers = session.markers.clone();
                 edit.marker.label = edit.marker.label.trim().into();
                 match (edit.index, delete) {
                     (Some(i), true) => {
                         markers.remove(i);
                     }
                     (Some(i), false) => markers[i] = edit.marker,
-                    _ => markers.push(edit.marker),
+                    (None, _) => markers.push(edit.marker),
                 }
-                self.update_markers(ctx, s.clone(), markers);
-            } else if open && !cancel {
+                self.update_markers(ui.ctx(), session.clone(), markers);
+                ui.memory_mut(|memory| memory.close_popup());
+                return;
+            }
+            if cancel {
+                ui.memory_mut(|memory| memory.close_popup());
+            } else if ui.memory(|memory| memory.is_popup_open(id)) {
                 self.edit = Some(edit);
             }
         }
@@ -1290,7 +1413,6 @@ impl eframe::App for Studio {
                     self.empty(ui);
                 }
             });
-        self.dialogs(ctx, session.as_ref());
         if self.state.playing.load(Relaxed)
             || self
                 .state

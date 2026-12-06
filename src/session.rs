@@ -55,7 +55,7 @@ pub struct Analysis {
     pub sections: Vec<Section>,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
 pub struct Beat {
     pub time: f64,
     pub bar: i32,

@@ -3,6 +3,7 @@
 mod audio;
 mod export;
 mod pipeline;
+mod project;
 mod session;
 mod ui;
 

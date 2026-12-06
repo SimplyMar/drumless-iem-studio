@@ -18,12 +18,13 @@ To use an earlier build, open its executable from its own release folder. To ins
 
 ## Practice
 
-1. Paste a YouTube link or choose an audio file. Settings choose WAV or FLAC caching, 44.1 or 48 kHz, 16 or 24 bits, the separation model, and a one- or two-bar count-in. Choose **Double-time** when the detector follows the half-time pulse of a song.
+1. Choose **Session → Import song** to paste a YouTube link or choose an audio file. The **Settings** menu controls audio format, the separation model, and the count-in. Choose **Double-time** when the detector follows the half-time pulse of a song.
 2. Press Space to play or pause. The arrow keys seek two seconds. Select a mixer strip to use **M** for mute or **S** for solo. Expand Music to mix Bass, Vocals and Other separately.
 3. Seek to the start and end of a passage and use **Set A** and **Set B**, then turn on **Loop**.
-4. Select a section flag and choose **Edit marker**, or drag the flag directly. **Add marker** creates a marker at the playhead. Saving or moving a spoken marker regenerates the cue track. Edits live in the open session and are captured in its Reaper export.
+4. Select a section flag and choose **Edit marker**, or drag the flag directly. **Add marker** creates a marker at the playhead. Saving or moving a spoken marker regenerates the cue track.
 5. Select your headphones or audio interface from **Output** in the header. Choose **Stereo Practice** for listening. With **Live Split IEM**, the selected output's left channel carries mono backing for FOH. The right channel carries backing, click, cues, and original drums when unmuted.
-6. Choose **Export to Reaper** and select a destination. Open the `.rpp` inside its new subfolder. Keep the seven WAVs next to it. The project starts with standalone component stems and reference drums muted to avoid doubling the backing.
+6. Choose **Session → Save session…** before switching songs. The `.iem` file contains the rendered tracks, beat grid, markers, playhead, loop, and mixer settings. Use **Session → Open saved session…** to resume from the saved position without reprocessing the song.
+7. Choose **Session → Export to Reaper…** and select a destination. Open the `.rpp` inside its new subfolder. Keep the seven WAVs next to it. The project starts with standalone component stems and reference drums muted.
 
 ## Models and file locations
 
