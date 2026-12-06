@@ -1,0 +1,1384 @@
+use crate::{
+    audio::{self, OutputDevice, Transport},
+    export,
+    pipeline::{self, Progress, Settings, Source},
+    session::{self, Audio, COLORS, Marker, NAMES, Session},
+};
+use cpal::traits::StreamTrait;
+use eframe::egui::{
+    self, Align, Align2, Button, Color32, FontId, Id, Key, Layout, Rect, RichText, Sense, Stroke,
+    StrokeKind, Ui, pos2, vec2,
+};
+use std::{
+    path::PathBuf,
+    sync::{Arc, atomic::Ordering::Relaxed, mpsc},
+    thread,
+    time::Duration,
+};
+
+const CHASSIS: Color32 = Color32::from_rgb(25, 26, 28);
+const DECK: Color32 = Color32::from_rgb(35, 36, 39);
+const PLOT: Color32 = Color32::from_rgb(20, 21, 23);
+const BORDER: Color32 = Color32::from_rgb(53, 55, 59);
+const GRID: Color32 = Color32::from_rgb(41, 43, 46);
+const INK: Color32 = Color32::from_rgb(244, 240, 231);
+const MUTED: Color32 = Color32::from_rgb(185, 182, 174);
+const AMBER: Color32 = Color32::from_rgb(245, 194, 114);
+const RED: Color32 = Color32::from_rgb(255, 154, 135);
+const HEAD: f32 = 184.0;
+
+enum Event {
+    Progress(Progress),
+    Loaded(anyhow::Result<Box<Session>>),
+    Cues(anyhow::Result<(Vec<Marker>, Audio)>),
+    Export(anyhow::Result<PathBuf>),
+}
+
+struct Edit {
+    index: Option<usize>,
+    marker: Marker,
+}
+
+pub struct Studio {
+    state: Arc<Transport>,
+    stream: Option<cpal::Stream>,
+    device: String,
+    channels: u16,
+    audio_error: Option<String>,
+    audio_events: mpsc::Receiver<String>,
+    outputs: Option<anyhow::Result<Vec<OutputDevice>>>,
+    tx: mpsc::Sender<Event>,
+    rx: mpsc::Receiver<Event>,
+    settings: Settings,
+    settings_open: bool,
+    import_open: bool,
+    activity_open: bool,
+    url: String,
+    source: Option<Source>,
+    busy: bool,
+    progress: Option<Progress>,
+    log: Vec<String>,
+    error: Option<String>,
+    notice: String,
+    export_path: Option<PathBuf>,
+    track: usize,
+    selected: Option<usize>,
+    edit: Option<Edit>,
+    drag: Option<(usize, f64)>,
+    zoom: f64,
+    offset: f64,
+}
+
+impl Studio {
+    pub fn new(cc: &eframe::CreationContext<'_>, open: Option<Source>) -> Self {
+        let mut visuals = egui::Visuals::dark();
+        visuals.override_text_color = Some(INK);
+        visuals.panel_fill = CHASSIS;
+        visuals.window_fill = DECK;
+        visuals.window_stroke = Stroke::new(1.0_f32, BORDER);
+        visuals.extreme_bg_color = PLOT;
+        visuals.selection.bg_fill = Color32::from_rgb(93, 73, 47);
+        visuals.widgets.inactive.weak_bg_fill = DECK;
+        visuals.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, BORDER);
+        visuals.widgets.hovered.weak_bg_fill = Color32::from_rgb(60, 59, 56);
+        cc.egui_ctx.set_visuals(visuals);
+        cc.egui_ctx.style_mut(|style| {
+            style.spacing.item_spacing = vec2(8.0, 8.0);
+            style.spacing.button_padding = vec2(10.0, 5.0);
+            style.spacing.interact_size.y = 27.0;
+            style
+                .text_styles
+                .insert(egui::TextStyle::Body, FontId::proportional(14.0));
+            style
+                .text_styles
+                .insert(egui::TextStyle::Button, FontId::proportional(14.0));
+        });
+        let state = Arc::new(Transport::new());
+        let (_, audio_events) = mpsc::channel();
+        let (tx, rx) = mpsc::channel();
+        let settings = std::fs::read(pipeline::root().join("settings.json"))
+            .ok()
+            .and_then(|data| serde_json::from_slice(&data).ok())
+            .unwrap_or_default();
+        let mut app = Self {
+            state,
+            stream: None,
+            device: "No output connected".into(),
+            channels: 0,
+            audio_error: None,
+            audio_events,
+            outputs: None,
+            tx,
+            rx,
+            settings,
+            settings_open: false,
+            import_open: false,
+            activity_open: false,
+            url: String::new(),
+            source: None,
+            busy: false,
+            progress: None,
+            log: Vec::new(),
+            error: None,
+            notice: String::new(),
+            export_path: None,
+            track: 0,
+            selected: None,
+            edit: None,
+            drag: None,
+            zoom: 1.0,
+            offset: 0.0,
+        };
+        let preferred: Option<String> = std::fs::read(pipeline::root().join("output-device.json"))
+            .ok()
+            .and_then(|data| serde_json::from_slice(&data).ok())
+            .flatten();
+        if let Err(error) = audio::requested_output(preferred.as_deref())
+            .and_then(|output| app.switch_output(&cc.egui_ctx, output))
+        {
+            app.audio_error = Some(format!("{error:#}"));
+        }
+        if let Some(source) = open {
+            app.load(&cc.egui_ctx, source);
+        }
+        app
+    }
+
+    fn switch_output(&mut self, ctx: &egui::Context, output: OutputDevice) -> anyhow::Result<()> {
+        let (tx, events) = mpsc::channel();
+        let ctx = ctx.clone();
+        let (stream, channels) = output.open(self.state.clone(), move |error| {
+            let _ = tx.send(error.to_string());
+            ctx.request_repaint();
+        })?;
+        let playing = self.state.playing.swap(false, Relaxed);
+        if let Err(error) = stream.play() {
+            self.state.playing.store(playing, Relaxed);
+            return Err(error.into());
+        }
+        // Join the old callback before restoring the playhead on the new stream.
+        drop(self.stream.replace(stream));
+        self.state.seek_to(self.state.cursor.load(Relaxed));
+        self.device = output.name;
+        self.channels = channels;
+        self.audio_error = None;
+        self.audio_events = events;
+        self.state.playing.store(playing, Relaxed);
+        Ok(())
+    }
+
+    fn output_menu(&mut self, ui: &mut Ui) {
+        let menu = ui.menu_button("Output", |ui| {
+            ui.label(format!("Current output: {}", self.device));
+            ui.separator();
+            if ui.button("Windows default").clicked() {
+                ui.close_menu();
+                return Some((audio::requested_output(None), None));
+            }
+            match self.outputs.get_or_insert_with(audio::output_devices) {
+                Ok(devices) if devices.is_empty() => {
+                    ui.label("No playback devices found");
+                }
+                Ok(devices) => {
+                    for (index, device) in devices.iter().enumerate() {
+                        let duplicates = devices.iter().filter(|d| d.name == device.name).count();
+                        let label = if duplicates > 1 {
+                            let first = devices.partition_point(|d| d.name < device.name);
+                            format!("{} ({})", device.name, index - first + 1)
+                        } else {
+                            device.name.clone()
+                        };
+                        if ui.button(label).clicked() {
+                            ui.close_menu();
+                            return Some((Ok(device.clone()), Some(device.name.clone())));
+                        }
+                    }
+                }
+                Err(error) => {
+                    ui.colored_label(RED, format!("Could not list outputs: {error}"));
+                }
+            }
+            None
+        });
+        if menu.inner.is_none() || menu.inner.as_ref().is_some_and(Option::is_some) {
+            self.outputs = None;
+        }
+        if let Some(Some((output, preferred))) = menu.inner {
+            match output.and_then(|device| self.switch_output(ui.ctx(), device)) {
+                Ok(()) => {
+                    let base = pipeline::root();
+                    self.notice = std::fs::create_dir_all(&base)
+                        .and_then(|_| {
+                            std::fs::write(
+                                base.join("output-device.json"),
+                                serde_json::to_vec(&preferred)?,
+                            )
+                        })
+                        .err()
+                        .map_or_else(String::new, |error| {
+                            format!("Could not save output preference: {error}")
+                        });
+                }
+                Err(error) => self.notice = format!("Could not switch output: {error:#}"),
+            }
+        }
+    }
+
+    fn task(
+        &mut self,
+        ctx: &egui::Context,
+        work: impl FnOnce(&pipeline::Reporter) -> Event + Send + 'static,
+    ) {
+        self.busy = true;
+        self.progress = None;
+        self.error = None;
+        self.notice.clear();
+        self.log.clear();
+        let (tx, ctx) = (self.tx.clone(), ctx.clone());
+        thread::spawn(move || {
+            let (progress_tx, progress_ctx) = (tx.clone(), ctx.clone());
+            let result = work(&move |progress| {
+                let _ = progress_tx.send(Event::Progress(progress));
+                progress_ctx.request_repaint();
+            });
+            let _ = tx.send(result);
+            ctx.request_repaint();
+        });
+    }
+
+    fn load(&mut self, ctx: &egui::Context, source: Source) {
+        self.state.stop();
+        self.import_open = false;
+        self.edit = None;
+        self.source = Some(source.clone());
+        let settings = self.settings;
+        self.task(ctx, move |report| {
+            Event::Loaded(pipeline::process(&source, settings, report).map(Box::new))
+        });
+    }
+
+    fn export(&mut self, ctx: &egui::Context, session: Arc<Session>) {
+        let Some(folder) = rfd::FileDialog::new()
+            .set_title("Export to Reaper")
+            .pick_folder()
+        else {
+            return;
+        };
+        self.task(ctx, move |report| {
+            Event::Export(export::export(&session, &session.markers, &folder, report))
+        });
+    }
+
+    fn update_markers(
+        &mut self,
+        ctx: &egui::Context,
+        session: Arc<Session>,
+        mut markers: Vec<Marker>,
+    ) {
+        self.selected = None;
+        markers.sort_by(|a, b| a.time.total_cmp(&b.time));
+        self.task(ctx, move |report| {
+            Event::Cues(
+                pipeline::render_cues(&session, &markers, report).map(|audio| (markers, audio)),
+            )
+        });
+    }
+
+    fn receive(&mut self) {
+        while let Ok(event) = self.rx.try_recv() {
+            let result = match event {
+                Event::Progress(progress) => {
+                    if self.log.len() >= 300 {
+                        self.log.remove(0);
+                    }
+                    self.log
+                        .push(format!("{}  {}", progress.stage, progress.line));
+                    self.progress = Some(progress);
+                    continue;
+                }
+                Event::Loaded(result) => result.map(|session| {
+                    self.state.install(Arc::from(session));
+                    self.selected = None;
+                    self.drag = None;
+                    self.zoom = 1.0;
+                    self.offset = 0.0;
+                    self.export_path = None;
+                    self.notice = "Session ready".into();
+                }),
+                Event::Cues(result) => result.map(|(markers, audio)| {
+                    if let Some(s) = self.state.session.load_full() {
+                        let mut tracks = s.tracks.clone();
+                        let mut waves = s.waves.clone();
+                        waves[3] = session::wave(&audio);
+                        tracks[3] = audio;
+                        self.state.session.store(Some(Arc::new(Session {
+                            title: s.title.clone(),
+                            rate: s.rate,
+                            bits: s.bits,
+                            lead: s.lead,
+                            frames: s.frames,
+                            beats: s.beats.clone(),
+                            markers,
+                            tracks,
+                            waves,
+                        })));
+                    }
+                    self.notice = "Markers and cues updated".into();
+                }),
+                Event::Export(result) => result.map(|path| {
+                    self.notice = "Reaper export ready".into();
+                    self.export_path = Some(path);
+                }),
+            };
+            self.busy = false;
+            self.progress = None;
+            self.error = result.err().map(|error| format!("{error:#}"));
+        }
+        if let Ok(error) = self.audio_events.try_recv() {
+            self.state.playing.store(false, Relaxed);
+            self.stream = None;
+            self.device = "No output connected".into();
+            self.channels = 0;
+            self.audio_error = Some(error);
+        }
+    }
+
+    fn time(&self, s: &Session) -> f64 {
+        self.state.cursor.load(Relaxed) as f64 / f64::from(s.rate)
+    }
+
+    fn seek(&self, s: &Session, time: f64) {
+        self.state
+            .seek_to((time.clamp(0.0, s.duration()) * f64::from(s.rate)).round() as u64);
+    }
+
+    fn play(&self, s: &Session) {
+        if self.stream.is_none() || self.audio_error.is_some() {
+            return;
+        }
+        if self.state.cursor.load(Relaxed) >= s.frames as u64 {
+            self.state.seek_to(0);
+        }
+        self.state.playing.fetch_xor(true, Relaxed);
+    }
+
+    fn keyboard(&self, ctx: &egui::Context, s: &Session) {
+        if ctx.wants_keyboard_input()
+            || self.settings_open
+            || self.import_open
+            || self.edit.is_some()
+        {
+            return;
+        }
+        ctx.input(|input| {
+            if input.key_pressed(Key::Space) {
+                self.play(s);
+            }
+            if input.key_pressed(Key::ArrowLeft) {
+                self.seek(s, self.time(s) - 2.0);
+            }
+            if input.key_pressed(Key::ArrowRight) {
+                self.seek(s, self.time(s) + 2.0);
+            }
+            if input.key_pressed(Key::M) {
+                self.state.mute_mask.fetch_xor(1 << self.track, Relaxed);
+            }
+            if input.key_pressed(Key::S) {
+                self.state.solo_mask.fetch_xor(1 << self.track, Relaxed);
+            }
+        });
+    }
+
+    fn header(&mut self, ui: &mut Ui, session: Option<&Arc<Session>>) {
+        ui.horizontal(|ui| {
+            let (r, _) = ui.allocate_exact_size(vec2(30.0, 30.0), Sense::hover());
+            ui.painter().rect_filled(r, 4, AMBER);
+            for (i, height) in [6.0, 16.0, 11.0, 5.0].into_iter().enumerate() {
+                let x = r.left() + 7.0 + i as f32 * 5.0;
+                ui.painter().line_segment(
+                    [
+                        pos2(x, r.center().y - height / 2.0),
+                        pos2(x, r.center().y + height / 2.0),
+                    ],
+                    Stroke::new(2.0_f32, CHASSIS),
+                );
+            }
+            ui.label(RichText::new("Drumless IEM Studio").size(21.0).strong());
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if ui.button("Settings").clicked() {
+                    self.settings_open = true;
+                }
+                self.output_menu(ui);
+                if ui
+                    .add_enabled(
+                        !self.busy && session.is_some(),
+                        Button::new("Export to Reaper"),
+                    )
+                    .clicked()
+                {
+                    self.export(ui.ctx(), session.unwrap().clone());
+                }
+                if ui.add_enabled(!self.busy, Button::new("Import")).clicked() {
+                    self.import_open = true;
+                }
+            });
+        });
+    }
+
+    fn transport(&self, ui: &mut Ui, s: &Session) {
+        let state = &self.state;
+        let cursor = state.cursor.load(Relaxed);
+        let time = self.time(s);
+        deck().show(ui, |ui| {
+            ui.horizontal(|ui| {
+                let playing = state.playing.load(Relaxed);
+                if ui
+                    .add_enabled(
+                        self.stream.is_some() && self.audio_error.is_none(),
+                        action(if playing { "Pause" } else { "Play" }),
+                    )
+                    .clicked()
+                {
+                    self.play(s);
+                }
+                if ui.button("Stop").clicked() {
+                    state.stop();
+                }
+                ui.separator();
+                let a = state.loop_a.load(Relaxed);
+                let b = state.loop_b.load(Relaxed);
+                let active = state.looping.load(Relaxed);
+                if ui
+                    .add_enabled(a < b, Button::new("Loop").selected(active))
+                    .clicked()
+                {
+                    state.looping.store(!active, Relaxed);
+                    if !active && (cursor < a || cursor >= b) {
+                        state.seek_to(a);
+                    }
+                }
+                if ui
+                    .button("Set A")
+                    .on_hover_text(clock(a as f64 / f64::from(s.rate)))
+                    .clicked()
+                {
+                    state.loop_a.store(cursor, Relaxed);
+                    if cursor >= b {
+                        state.looping.store(false, Relaxed);
+                    }
+                }
+                if ui
+                    .button("Set B")
+                    .on_hover_text(clock(b as f64 / f64::from(s.rate)))
+                    .clicked()
+                {
+                    state.loop_b.store(cursor, Relaxed);
+                    if cursor <= a {
+                        state.looping.store(false, Relaxed);
+                    }
+                }
+                ui.separator();
+                ui.label(
+                    RichText::new(clock(time))
+                        .font(FontId::monospace(27.0))
+                        .color(AMBER),
+                );
+                ui.vertical(|ui| {
+                    ui.label(mono(
+                        s.beat_at(time)
+                            .map_or("—.—".into(), |b| format!("{:02}.{}", b.bar, b.count)),
+                        INK,
+                    ));
+                    ui.label(mono(format!("{:.1} BPM", s.bpm_at(time)), MUTED));
+                });
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    let mut split = state.split.load(Relaxed);
+                    egui::ComboBox::from_id_salt("routing")
+                        .selected_text(if split {
+                            "Live Split IEM"
+                        } else {
+                            "Stereo Practice"
+                        })
+                        .width(132.0)
+                        .show_ui(ui, |ui| {
+                            ui.selectable_value(&mut split, false, "Stereo Practice");
+                            ui.add_enabled_ui(self.channels >= 2, |ui| {
+                                ui.selectable_value(&mut split, true, "Live Split IEM");
+                            });
+                        });
+                    state.split.store(split, Relaxed);
+                    ui.vertical(|ui| {
+                        for (index, channel) in ["L", "R"].into_iter().enumerate() {
+                            ui.horizontal(|ui| {
+                                ui.label(mono(channel, MUTED));
+                                let (r, _) =
+                                    ui.allocate_exact_size(vec2(46.0, 5.0), Sense::hover());
+                                meter(
+                                    ui,
+                                    r,
+                                    f32::from_bits(state.output_peaks[index].load(Relaxed)),
+                                    color(0),
+                                    false,
+                                );
+                            });
+                        }
+                    });
+                });
+            });
+        });
+    }
+
+    fn arrangement(&mut self, ui: &mut Ui, s: &Arc<Session>) {
+        let duration = s.duration();
+        ui.horizontal(|ui| {
+            ui.add(egui::Label::new(RichText::new(&s.title).size(17.0).strong()).truncate());
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if ui
+                    .button("+")
+                    .on_hover_text("Zoom in around playhead")
+                    .clicked()
+                {
+                    self.zoom = (self.zoom * 2.0).min(32.0);
+                    self.offset = self.time(s) - duration / self.zoom / 2.0;
+                }
+                if ui
+                    .button("−")
+                    .on_hover_text("Zoom out around playhead")
+                    .clicked()
+                {
+                    self.zoom = (self.zoom * 0.5).max(1.0);
+                    self.offset = self.time(s) - duration / self.zoom / 2.0;
+                }
+                ui.label(mono(format!("{:.0}×", self.zoom), MUTED));
+                if ui
+                    .add_enabled(
+                        !self.busy && self.selected.is_some(),
+                        Button::new("Edit marker"),
+                    )
+                    .clicked()
+                {
+                    let index = self.selected.unwrap();
+                    self.edit = Some(Edit {
+                        index: Some(index),
+                        marker: s.markers[index].clone(),
+                    });
+                }
+                if ui
+                    .add_enabled(!self.busy, Button::new("Add marker"))
+                    .clicked()
+                {
+                    self.edit = Some(Edit {
+                        index: None,
+                        marker: Marker {
+                            time: self.time(s),
+                            label: String::new(),
+                            cue: true,
+                            drum_event: false,
+                        },
+                    });
+                }
+            });
+        });
+        let span = duration / self.zoom;
+        self.offset = self.offset.clamp(0.0, duration - span);
+        if self.zoom > 1.0 {
+            ui.add(
+                egui::Slider::new(&mut self.offset, 0.0..=duration - span)
+                    .show_value(false)
+                    .text("Timeline offset"),
+            );
+        }
+        let start = self.offset;
+        let end = start + span;
+        let expanded = self.state.expanded.load(Relaxed);
+        let tracks = visible_tracks(expanded);
+        let row_height = ((ui.available_height() - 48.0) / tracks.len() as f32).max(30.0);
+        let (all, _) = ui.allocate_exact_size(
+            vec2(
+                ui.available_width(),
+                48.0 + row_height * tracks.len() as f32,
+            ),
+            Sense::hover(),
+        );
+        let timeline = Rect::from_min_max(all.min + vec2(HEAD, 0.0), all.max);
+        let plot = ui.painter().with_clip_rect(timeline);
+        ui.painter().rect_filled(all, 4, DECK);
+        plot.rect_filled(timeline, 0, PLOT);
+        let x = |time: f64| timeline.left() + ((time - start) / span) as f32 * timeline.width();
+        let body = Rect::from_min_max(timeline.min + vec2(0.0, 26.0), timeline.max);
+        let seek = ui.interact(body, Id::new("seek"), Sense::click_and_drag());
+        if (seek.clicked() || seek.dragged())
+            && let Some(point) = seek.interact_pointer_pos()
+        {
+            self.seek(
+                s,
+                start + f64::from((point.x - timeline.left()) / timeline.width()) * span,
+            );
+        }
+
+        let rate = f64::from(s.rate);
+        let a = self.state.loop_a.load(Relaxed) as f64 / rate;
+        let b = self.state.loop_b.load(Relaxed) as f64 / rate;
+        if self.state.looping.load(Relaxed) && a < b {
+            plot.rect_filled(
+                Rect::from_min_max(pos2(x(a), all.top()), pos2(x(b), all.bottom())),
+                0,
+                Color32::from_rgba_unmultiplied(245, 194, 114, 27),
+            );
+        }
+        for (y, label) in [(13.0, "ARRANGEMENT"), (35.0, "Bars / time")] {
+            ui.painter().text(
+                all.min + vec2(12.0, y),
+                Align2::LEFT_CENTER,
+                label,
+                FontId::monospace(11.0),
+                MUTED,
+            );
+        }
+        let mut last = timeline.left() - 75.0;
+        for beat in s
+            .beats
+            .iter()
+            .filter(|b| b.count == 1 && b.time >= start && b.time <= end)
+        {
+            let at = x(beat.time);
+            plot.line_segment(
+                [pos2(at, all.top() + 26.0), pos2(at, all.bottom())],
+                Stroke::new(1.0_f32, GRID),
+            );
+            if at - last >= 72.0 {
+                plot.text(
+                    pos2(at + 4.0, all.top() + 35.0),
+                    Align2::LEFT_CENTER,
+                    format!("{:02}  {}", beat.bar, &clock(beat.time)[..5]),
+                    FontId::monospace(11.0),
+                    MUTED,
+                );
+                last = at;
+            }
+        }
+
+        let mut last_label = timeline.left();
+        for (i, marker) in s.markers.iter().enumerate() {
+            let time = self
+                .drag
+                .filter(|(j, _)| i == *j)
+                .map_or(marker.time, |(_, t)| t);
+            if time >= start && time <= end || self.drag.is_some_and(|(j, _)| i == j) {
+                let at = x(time).clamp(timeline.left(), timeline.right() - 8.0);
+                let tint = if self.selected == Some(i) {
+                    AMBER
+                } else if marker.drum_event {
+                    color(1)
+                } else {
+                    color(0)
+                };
+                let label = at >= last_label;
+                let width = if label {
+                    (marker.label.chars().count() as f32 * 6.6 + 15.0).min(104.0)
+                } else {
+                    7.0
+                };
+                let flag = Rect::from_min_size(pos2(at, all.top() + 3.0), vec2(width, 20.0))
+                    .intersect(timeline);
+                let response = ui.interact(flag, Id::new(("marker", i)), Sense::click_and_drag());
+                plot.line_segment(
+                    [pos2(at, all.top() + 3.0), pos2(at, all.bottom())],
+                    Stroke::new(1.0_f32, tint.gamma_multiply(0.52)),
+                );
+                plot.rect_filled(
+                    flag,
+                    3,
+                    tint.gamma_multiply(if response.hovered() { 0.37 } else { 0.24 }),
+                );
+                if label {
+                    plot.with_clip_rect(flag.shrink(2.0)).text(
+                        flag.left_center() + vec2(6.0, 0.0),
+                        Align2::LEFT_CENTER,
+                        &marker.label,
+                        FontId::proportional(12.0),
+                        tint,
+                    );
+                    last_label = flag.right() + 3.0;
+                }
+                if response.clicked() || response.drag_started() {
+                    self.selected = Some(i);
+                }
+                if !self.busy && response.double_clicked() {
+                    self.edit = Some(Edit {
+                        index: Some(i),
+                        marker: marker.clone(),
+                    });
+                }
+                if !self.busy && response.dragged() {
+                    let delta = f64::from(response.drag_delta().x / timeline.width()) * span;
+                    self.drag = Some((i, (time + delta).clamp(0.0, duration)));
+                }
+                if !self.busy
+                    && response.drag_stopped()
+                    && let Some((j, time)) = self.drag.take()
+                {
+                    let mut markers = s.markers.clone();
+                    markers[j].time = time;
+                    self.update_markers(ui.ctx(), s.clone(), markers);
+                }
+                response.on_hover_text(format!("{} · {}", marker.label, clock(time)));
+            }
+            if marker.cue
+                && let Some(at) = session::cue_time(s, time)
+            {
+                let at = x(at);
+                let y = all.bottom() - 8.0;
+                plot.add(egui::Shape::convex_polygon(
+                    vec![
+                        pos2(at, y - 4.0),
+                        pos2(at + 4.0, y),
+                        pos2(at, y + 4.0),
+                        pos2(at - 4.0, y),
+                    ],
+                    color(3),
+                    Stroke::NONE,
+                ));
+            }
+        }
+
+        let painter = ui.painter().clone();
+        for (row, &track) in tracks.iter().enumerate() {
+            let y = all.top() + 48.0 + row_height * row as f32;
+            let middle = y + row_height / 2.0;
+            let head = Rect::from_min_size(pos2(all.left(), y), vec2(HEAD, row_height));
+            if ui
+                .interact(head, Id::new(("lane", track)), Sense::click())
+                .clicked()
+            {
+                self.track = track;
+            }
+            if self.track == track {
+                painter.rect_filled(head, 0, Color32::from_rgb(49, 47, 42));
+            }
+            painter.line_segment(
+                [pos2(all.left(), y), pos2(all.right(), y)],
+                Stroke::new(1.0_f32, BORDER),
+            );
+            painter.rect_filled(
+                Rect::from_min_size(pos2(all.left() + 12.0, middle - 4.0), vec2(7.0, 8.0)),
+                2,
+                color(track),
+            );
+            painter.text(
+                pos2(all.left() + if track >= 4 { 41.0 } else { 27.0 }, middle),
+                Align2::LEFT_CENTER,
+                if track == 0 {
+                    "Music (Minus One)"
+                } else {
+                    NAMES[track]
+                },
+                FontId::proportional(13.0),
+                INK,
+            );
+            if track == 0
+                && ui
+                    .put(
+                        Rect::from_center_size(pos2(head.right() - 20.0, middle), vec2(26.0, 24.0)),
+                        Button::new(if expanded { "−" } else { "+" }),
+                    )
+                    .on_hover_text("Expand or collapse music stems")
+                    .clicked()
+            {
+                self.state.expanded.store(!expanded, Relaxed);
+                if expanded && self.track >= 4 {
+                    self.track = 0;
+                }
+            }
+            let bins = &s.waves[track];
+            let pixels = timeline.width().ceil() as usize;
+            let frames_per_bin = s.frames.div_ceil(6144).max(1) as f64;
+            let strength = if self.state.mute_mask.load(Relaxed) & (1 << track) == 0 {
+                0.83
+            } else {
+                0.4
+            };
+            for pixel in 0..pixels {
+                let first = ((start + span * pixel as f64 / pixels as f64) * rate / frames_per_bin)
+                    as usize;
+                if first >= bins.len() {
+                    break;
+                }
+                let stop = ((start + span * (pixel + 1) as f64 / pixels as f64) * rate
+                    / frames_per_bin)
+                    .ceil() as usize;
+                let [lo, hi] = bins[first..stop.max(first + 1).min(bins.len())]
+                    .iter()
+                    .fold([0.0_f32; 2], |[lo, hi], &[a, b]| [lo.min(a), hi.max(b)]);
+                let at = timeline.left() + pixel as f32 + 0.5;
+                let scale = row_height * 0.44;
+                plot.line_segment(
+                    [
+                        pos2(at, middle - hi.min(1.0) * scale),
+                        pos2(at, middle - lo.max(-1.0) * scale),
+                    ],
+                    Stroke::new(1.0_f32, color(track).gamma_multiply(strength)),
+                );
+            }
+        }
+        let cursor = x(self.time(s));
+        plot.line_segment(
+            [pos2(cursor, all.top()), pos2(cursor, all.bottom())],
+            Stroke::new(1.3_f32, AMBER),
+        );
+        painter.rect_stroke(all, 4, Stroke::new(1.0_f32, BORDER), StrokeKind::Inside);
+    }
+
+    fn mixer(&mut self, ui: &mut Ui) {
+        let tracks = visible_tracks(self.state.expanded.load(Relaxed));
+        deck().show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("Monitor mixer").size(16.0).strong());
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    ui.label(mono(
+                        if self.state.split.load(Relaxed) {
+                            "L  Music / FOH     R  Music + monitor / IEM"
+                        } else {
+                            "L + R  Stereo monitor"
+                        },
+                        MUTED,
+                    ));
+                });
+            });
+            let width = ((ui.available_width() - (tracks.len() - 1) as f32 * 8.0)
+                / tracks.len() as f32)
+                .floor();
+            ui.horizontal(|ui| {
+                for &i in tracks {
+                    self.strip(ui, i, width);
+                }
+            });
+        });
+    }
+
+    fn strip(&mut self, ui: &mut Ui, i: usize, width: f32) {
+        let (r, _) = ui.allocate_exact_size(vec2(width, 117.0), Sense::hover());
+        let tint = color(i);
+        ui.painter().rect_filled(
+            r,
+            4,
+            if self.track == i {
+                Color32::from_rgb(48, 47, 43)
+            } else {
+                PLOT
+            },
+        );
+        ui.painter().rect_stroke(
+            r,
+            4,
+            Stroke::new(
+                1.0_f32,
+                if self.track == i {
+                    tint.gamma_multiply(0.62)
+                } else {
+                    BORDER
+                },
+            ),
+            StrokeKind::Inside,
+        );
+        ui.painter().line_segment(
+            [
+                r.left_top() + vec2(5.0, 1.0),
+                r.right_top() + vec2(-5.0, 1.0),
+            ],
+            Stroke::new(2.0_f32, tint),
+        );
+        let mut cell = ui.new_child(
+            egui::UiBuilder::new()
+                .id_salt(i)
+                .max_rect(r.shrink2(vec2(8.0, 5.0)))
+                .layout(Layout::top_down(Align::Min)),
+        );
+        cell.spacing_mut().item_spacing = vec2(4.0, 4.0);
+        if cell
+            .add(Button::new(RichText::new(NAMES[i]).size(13.0).strong()).frame(false))
+            .clicked()
+        {
+            self.track = i;
+        }
+        let mut db = audio::db(f32::from_bits(self.state.gain[i].load(Relaxed))).max(-60.0);
+        let peak = f32::from_bits(self.state.peaks[i].load(Relaxed));
+        cell.horizontal_top(|ui| {
+            let (rect, _) = ui.allocate_exact_size(vec2(8.0, 68.0), Sense::hover());
+            meter(ui, rect, peak, tint, true);
+            ui.spacing_mut().slider_width = 69.0;
+            if ui
+                .add(
+                    egui::Slider::new(&mut db, -60.0..=6.0)
+                        .vertical()
+                        .show_value(false),
+                )
+                .on_hover_text(format!("{} volume", NAMES[i]))
+                .changed()
+            {
+                self.track = i;
+                let gain = if db <= -60.0 {
+                    0.0
+                } else {
+                    10.0_f32.powf(db / 20.0)
+                };
+                self.state.gain[i].store(gain.to_bits(), Relaxed);
+            }
+            ui.vertical(|ui| {
+                ui.horizontal(|ui| {
+                    for (key, hint, mask) in [
+                        ("M", "Mute", &self.state.mute_mask),
+                        ("S", "Solo", &self.state.solo_mask),
+                    ] {
+                        if ui
+                            .add_sized(
+                                vec2(24.0, 22.0),
+                                Button::new(key).selected(mask.load(Relaxed) & (1 << i) != 0),
+                            )
+                            .on_hover_text(hint)
+                            .clicked()
+                        {
+                            self.track = i;
+                            mask.fetch_xor(1 << i, Relaxed);
+                        }
+                    }
+                });
+                ui.label(mono(
+                    if db <= -60.0 {
+                        "−∞ dB".into()
+                    } else {
+                        format!("{db:+.1} dB")
+                    },
+                    INK,
+                ));
+                ui.label(mono(
+                    if peak <= 0.0001 {
+                        "PK  −∞".into()
+                    } else {
+                        format!("PK {:>4.1}", audio::db(peak))
+                    },
+                    if peak >= 1.0 { RED } else { MUTED },
+                ))
+                .on_hover_text("Post-fader peak (dBFS)");
+            });
+        });
+    }
+
+    fn import_form(&mut self, ui: &mut Ui) {
+        ui.add_enabled_ui(!self.busy, |ui| {
+            ui.horizontal(|ui| {
+                let width = (ui.available_width() - 118.0).max(180.0);
+                let edit = ui.add_sized(
+                    vec2(width, 35.0),
+                    egui::TextEdit::singleline(&mut self.url).hint_text("Paste a YouTube link"),
+                );
+                let load = ui
+                    .add_sized(vec2(105.0, 35.0), action("Load song"))
+                    .clicked();
+                if load || (edit.lost_focus() && ui.input(|input| input.key_pressed(Key::Enter))) {
+                    match pipeline::parse_source(self.url.trim()) {
+                        Ok(source @ Source::Youtube(_)) => self.load(ui.ctx(), source),
+                        Ok(Source::File(_)) => {
+                            self.error =
+                                Some("Enter a YouTube link or choose an audio file.".into())
+                        }
+                        Err(error) => self.error = Some(error.to_string()),
+                    }
+                }
+            });
+            ui.horizontal(|ui| {
+                if ui.button("Choose audio file").clicked()
+                    && let Some(path) = rfd::FileDialog::new()
+                        .add_filter("Audio", &["wav", "flac", "mp3"])
+                        .pick_file()
+                {
+                    self.load(ui.ctx(), Source::File(path));
+                }
+                ui.label(mono("WAV / FLAC / MP3", MUTED));
+            });
+        });
+    }
+
+    fn empty(&mut self, ui: &mut Ui) {
+        let width = ui.available_width().min(600.0);
+        ui.add_space((ui.available_height() * 0.27).min(176.0));
+        ui.vertical_centered(|ui| {
+            if self.busy {
+                ui.label(
+                    RichText::new(
+                        self.progress
+                            .as_ref()
+                            .map_or("Preparing session", |p| p.stage),
+                    )
+                    .size(30.0)
+                    .strong(),
+                );
+                if let Some(p) = &self.progress {
+                    ui.label(RichText::new(&p.line).color(MUTED));
+                    if let Some(fraction) = p.fraction {
+                        ui.add(
+                            egui::ProgressBar::new(fraction)
+                                .desired_width(275.0)
+                                .show_percentage(),
+                        );
+                    }
+                }
+                if ui.button("View activity").clicked() {
+                    self.activity_open = true;
+                }
+            } else {
+                ui.label(
+                    RichText::new("Start a practice session")
+                        .size(32.0)
+                        .strong(),
+                );
+                ui.label(
+                    RichText::new("Import a song to separate its drums and build your IEM mix.")
+                        .size(15.0)
+                        .color(MUTED),
+                );
+                ui.add_space(14.0);
+                ui.allocate_ui(vec2(width, 80.0), |ui| self.import_form(ui));
+            }
+        });
+    }
+
+    fn status(&mut self, ui: &mut Ui, session: Option<&Session>) {
+        if let Some(error) = self.error.clone() {
+            ui.horizontal(|ui| {
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(error.lines().next().unwrap_or(&error))
+                            .color(RED)
+                            .strong(),
+                    )
+                    .truncate(),
+                );
+                if self.source.is_some() && !self.busy && ui.button("Retry source").clicked() {
+                    self.load(ui.ctx(), self.source.clone().unwrap());
+                }
+            });
+        }
+        if session.is_some()
+            && let Some(p) = &self.progress
+        {
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(p.stage).color(AMBER).strong());
+                if let Some(value) = p.fraction {
+                    ui.add(
+                        egui::ProgressBar::new(value)
+                            .desired_width(90.0)
+                            .show_percentage(),
+                    );
+                }
+                ui.add(egui::Label::new(&p.line).truncate());
+            });
+        }
+        ui.horizontal(|ui| {
+            if let Some(error) = &self.audio_error {
+                ui.label(mono(format!("Audio output · {error}"), RED));
+            } else if let Some(s) = session {
+                ui.label(mono(
+                    format!("{} Hz · {} bit · {}", s.rate, s.bits, self.device),
+                    MUTED,
+                ));
+            } else {
+                ui.label(mono(&self.device, MUTED));
+            }
+            if !self.notice.is_empty() {
+                ui.separator();
+                ui.label(mono(&self.notice, INK));
+            }
+            if let Some(path) = &self.export_path
+                && ui.small_button("Show files").clicked()
+                && let Some(folder) = path.parent()
+                && let Err(error) = pipeline::command("explorer.exe").arg(folder).spawn()
+            {
+                self.error = Some(error.to_string());
+            }
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if (!self.log.is_empty() || self.error.is_some())
+                    && ui.small_button("Activity").clicked()
+                {
+                    self.activity_open = true;
+                }
+                if session.is_some() {
+                    ui.label(mono("Space  Play    ← →  Seek    M / S  Mix", MUTED));
+                }
+            });
+        });
+    }
+
+    fn dialogs(&mut self, ctx: &egui::Context, session: Option<&Arc<Session>>) {
+        if self.import_open {
+            let mut open = true;
+            egui::Window::new("Import audio")
+                .open(&mut open)
+                .collapsible(false)
+                .default_width(470.0)
+                .show(ctx, |ui| self.import_form(ui));
+            self.import_open &= open;
+        }
+        if self.settings_open {
+            let mut open = true;
+            let mut save = false;
+            egui::Window::new("Session settings")
+                .open(&mut open)
+                .collapsible(false)
+                .default_width(355.0)
+                .show(ctx, |ui| {
+                    egui::Grid::new("settings-grid")
+                        .spacing(vec2(24.0, 11.0))
+                        .show(ui, |ui| {
+                            option(
+                                ui,
+                                "Source format",
+                                &mut self.settings.flac,
+                                [(false, "WAV"), (true, "FLAC")],
+                            );
+                            option(
+                                ui,
+                                "Sample rate",
+                                &mut self.settings.rate,
+                                [(44_100, "44.1 kHz"), (48_000, "48 kHz")],
+                            );
+                            option(
+                                ui,
+                                "Bit depth",
+                                &mut self.settings.bits,
+                                [(16, "16-bit"), (24, "24-bit")],
+                            );
+                            option(
+                                ui,
+                                "Count-in",
+                                &mut self.settings.bars,
+                                [(1, "1 bar"), (2, "2 bars")],
+                            );
+                            option(
+                                ui,
+                                "Beat grid",
+                                &mut self.settings.double_time,
+                                [(false, "Detected"), (true, "Double-time")],
+                            );
+                            option(
+                                ui,
+                                "Separation",
+                                &mut self.settings.fine_tuned,
+                                [(false, "HTDemucs"), (true, "Fine-tuned")],
+                            );
+                        });
+                    ui.label(
+                        RichText::new("Applies to the next import. Voice cues use English.")
+                            .color(MUTED),
+                    );
+                    save = ui.add(action("Save settings")).clicked();
+                });
+            if save {
+                let base = pipeline::root();
+                if let Err(error) = std::fs::create_dir_all(&base).and_then(|_| {
+                    std::fs::write(
+                        base.join("settings.json"),
+                        serde_json::to_vec(&self.settings).unwrap(),
+                    )
+                }) {
+                    self.error = Some(format!("Save settings: {error}"));
+                }
+                open = false;
+            }
+            self.settings_open = open;
+        }
+        if self.activity_open {
+            egui::Window::new("Activity")
+                .open(&mut self.activity_open)
+                .default_size([630.0, 310.0])
+                .show(ctx, |ui| {
+                    if let Some(error) = &self.error {
+                        ui.colored_label(RED, error);
+                    }
+                    egui::ScrollArea::vertical()
+                        .stick_to_bottom(true)
+                        .show(ui, |ui| {
+                            for line in &self.log {
+                                ui.label(mono(line, MUTED));
+                            }
+                        });
+                });
+        }
+        if let Some(s) = session
+            && let Some(mut edit) = self.edit.take()
+        {
+            let (mut open, mut apply, mut delete, mut cancel) = (true, false, false, false);
+            egui::Window::new(if edit.index.is_some() {
+                "Edit marker"
+            } else {
+                "Add marker"
+            })
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .show(ctx, |ui| {
+                ui.label("Marker name");
+                ui.add(egui::TextEdit::singleline(&mut edit.marker.label).char_limit(52));
+                ui.horizontal(|ui| {
+                    ui.label("Position");
+                    ui.add(
+                        egui::DragValue::new(&mut edit.marker.time)
+                            .range(0.0..=s.duration())
+                            .speed(0.05)
+                            .suffix(" s"),
+                    );
+                    ui.checkbox(&mut edit.marker.cue, "Speak one bar early");
+                });
+                ui.horizontal(|ui| {
+                    apply = ui
+                        .add_enabled(
+                            !self.busy && !edit.marker.label.trim().is_empty(),
+                            action("Save marker"),
+                        )
+                        .clicked();
+                    if edit.index.is_some() {
+                        delete = ui
+                            .add_enabled(!self.busy, Button::new("Delete marker"))
+                            .clicked();
+                    }
+                    cancel = ui.button("Cancel").clicked();
+                });
+            });
+            if apply || delete {
+                let mut markers = s.markers.clone();
+                edit.marker.label = edit.marker.label.trim().into();
+                match (edit.index, delete) {
+                    (Some(i), true) => {
+                        markers.remove(i);
+                    }
+                    (Some(i), false) => markers[i] = edit.marker,
+                    _ => markers.push(edit.marker),
+                }
+                self.update_markers(ctx, s.clone(), markers);
+            } else if open && !cancel {
+                self.edit = Some(edit);
+            }
+        }
+    }
+}
+
+impl eframe::App for Studio {
+    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.receive();
+        let session = self.state.session.load_full();
+        if let Some(s) = &session {
+            self.keyboard(ctx, s);
+        }
+        egui::TopBottomPanel::top("header")
+            .frame(base(15.0))
+            .show(ctx, |ui| self.header(ui, session.as_ref()));
+        egui::TopBottomPanel::bottom("status")
+            .frame(base(8.0))
+            .show(ctx, |ui| self.status(ui, session.as_deref()));
+        if session.is_some() {
+            egui::TopBottomPanel::bottom("mixer")
+                .frame(base(8.0))
+                .show(ctx, |ui| self.mixer(ui));
+        }
+        egui::CentralPanel::default()
+            .frame(base(12.0))
+            .show(ctx, |ui| {
+                if let Some(s) = &session {
+                    self.transport(ui, s);
+                    self.arrangement(ui, s);
+                } else {
+                    self.empty(ui);
+                }
+            });
+        self.dialogs(ctx, session.as_ref());
+        if self.state.playing.load(Relaxed)
+            || self
+                .state
+                .output_peaks
+                .iter()
+                .any(|p| f32::from_bits(p.load(Relaxed)) > 0.001)
+        {
+            ctx.request_repaint_after(Duration::from_millis(30));
+        }
+    }
+}
+
+fn visible_tracks(expanded: bool) -> &'static [usize] {
+    if expanded {
+        &[0, 4, 5, 6, 1, 2, 3]
+    } else {
+        &[0, 1, 2, 3]
+    }
+}
+
+fn option<T: Copy + PartialEq>(ui: &mut Ui, label: &str, value: &mut T, choices: [(T, &str); 2]) {
+    ui.label(label);
+    ui.horizontal(|ui| {
+        for (key, label) in choices {
+            ui.selectable_value(value, key, label);
+        }
+    });
+    ui.end_row();
+}
+
+fn action(label: &str) -> Button<'_> {
+    Button::new(RichText::new(label).strong().color(CHASSIS)).fill(AMBER)
+}
+
+fn base(margin: f32) -> egui::Frame {
+    egui::Frame::new().fill(CHASSIS).inner_margin(margin)
+}
+
+fn deck() -> egui::Frame {
+    egui::Frame::new()
+        .fill(DECK)
+        .inner_margin(10.0)
+        .corner_radius(4)
+        .stroke(Stroke::new(1.0_f32, BORDER))
+}
+
+fn mono(value: impl Into<String>, color: Color32) -> RichText {
+    RichText::new(value)
+        .font(FontId::monospace(11.5))
+        .color(color)
+}
+
+fn color(i: usize) -> Color32 {
+    let [r, g, b] = COLORS[i];
+    Color32::from_rgb(r, g, b)
+}
+
+fn clock(time: f64) -> String {
+    let ms = (time * 1000.0).floor() as u64;
+    format!(
+        "{:02}:{:02}.{:03}",
+        ms / 60_000,
+        ms / 1_000 % 60,
+        ms % 1_000
+    )
+}
+
+fn meter(ui: &Ui, rect: Rect, peak: f32, tint: Color32, vertical: bool) {
+    ui.painter().rect_filled(rect, 1, GRID);
+    let fill = ((audio::db(peak) + 60.0) / 60.0).clamp(0.0, 1.0);
+    let color = if peak >= 1.0 { RED } else { tint };
+    if vertical {
+        for segment in 0..16 {
+            if fill * 16.0 <= segment as f32 {
+                break;
+            }
+            let y = rect.bottom() - (segment + 1) as f32 * rect.height() / 16.0;
+            ui.painter().rect_filled(
+                Rect::from_min_size(pos2(rect.left(), y), vec2(rect.width(), 3.0)),
+                1,
+                color,
+            );
+        }
+    } else {
+        ui.painter().rect_filled(
+            Rect::from_min_size(rect.min, vec2(rect.width() * fill, rect.height())),
+            1,
+            color,
+        );
+    }
+}

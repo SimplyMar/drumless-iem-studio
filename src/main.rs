@@ -1,0 +1,66 @@
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
+mod audio;
+mod export;
+mod pipeline;
+mod session;
+mod ui;
+
+use anyhow::{Context, Result};
+use eframe::egui;
+use std::path::Path;
+
+fn main() -> Result<()> {
+    let arguments: Vec<String> = std::env::args().skip(1).collect();
+
+    if matches!(arguments.first().map(String::as_str), Some("--process")) {
+        let source = pipeline::parse_source(
+            arguments
+                .get(1)
+                .context("Pass an input file or YouTube URL")?,
+        )?;
+        let output = Path::new(
+            arguments
+                .get(2)
+                .context("Pass an export destination folder")?,
+        );
+        let settings = pipeline::Settings {
+            double_time: arguments.get(3).is_some_and(|arg| arg == "--double-time"),
+            ..Default::default()
+        };
+        let report =
+            |progress: pipeline::Progress| eprintln!("[{}] {}", progress.stage, progress.line);
+        let session = pipeline::process(&source, settings, &report)?;
+        eprintln!(
+            "{} beats and {} markers, {:.2} s",
+            session.beats.len(),
+            session.markers.len(),
+            session.duration()
+        );
+        let path = export::export(&session, &session.markers, output, &report)?;
+        println!("{}", path.display());
+        return Ok(());
+    }
+
+    let open = if arguments.first().is_some_and(|arg| arg == "--open") {
+        Some(pipeline::parse_source(
+            arguments
+                .get(1)
+                .context("Pass an input file or YouTube URL")?,
+        )?)
+    } else {
+        None
+    };
+    eframe::run_native(
+        "Drumless IEM Studio",
+        eframe::NativeOptions {
+            viewport: egui::ViewportBuilder::default()
+                .with_inner_size([1320.0, 790.0])
+                .with_min_inner_size([1060.0, 740.0]),
+            renderer: eframe::Renderer::Glow,
+            ..Default::default()
+        },
+        Box::new(move |context| Ok(Box::new(ui::Studio::new(context, open)))),
+    )
+    .map_err(|error| anyhow::anyhow!("{error}"))
+}

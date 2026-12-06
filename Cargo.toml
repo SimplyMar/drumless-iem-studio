@@ -1,0 +1,18 @@
+[package]
+name = "drumless-iem-studio"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+anyhow = "1"
+arc-swap = "1"
+cpal = "0.15.3"
+eframe = { version = "0.31.1", default-features = false, features = ["accesskit", "default_fonts", "glow"] }
+hound = "3.5"
+regex = "1"
+rfd = "0.15"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+url = "2"
+tempfile = "3.20"

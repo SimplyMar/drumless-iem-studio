@@ -1,0 +1,7 @@
+/target/
+/worker/.venv/
+/worker/models/
+__pycache__/
+
+/validation/
+/releases/
