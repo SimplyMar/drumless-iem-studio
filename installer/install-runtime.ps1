@@ -67,6 +67,7 @@ try {
     $env:Path = "$tools;$env:Path"
     $env:HF_HUB_ETAG_TIMEOUT = '30'
     $env:HF_HUB_DOWNLOAD_TIMEOUT = '60'
+    $env:HF_HUB_DISABLE_XET = '1'
     $uv = Join-Path $tools 'uv.exe'
     $python = Join-Path $tools 'python\python.exe'
     $wheel = Join-Path $PSScriptRoot 'madmom-0.16.1-cp312-cp312-win_amd64.whl'

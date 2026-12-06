@@ -78,7 +78,11 @@ def main():
         )
         for name in ("worker.py", "attention.py", "requirements.txt"):
             shutil.copy2(WORKER / name, worker / name)
-        for name in ("torch/hub/checkpoints", "huggingface/hub/models--taejunkim--allinone", "piper"):
+        section_models = (
+            "allinone" if (WORKER / "models/allinone").is_dir()
+            else "huggingface/hub/models--taejunkim--allinone"
+        )
+        for name in ("torch/hub/checkpoints", section_models, "piper"):
             # Copy the files behind the model cache's symlinks so the release can move.
             shutil.copytree(WORKER / "models" / name, worker / "models" / name)
 

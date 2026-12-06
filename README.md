@@ -2,13 +2,13 @@
 
 **A Windows practice desk for drummers.** Turn a song into a drumless backing track, a tempo-mapped click, and spoken cues. Keep them together in your headphones or export them to REAPER.
 
-[**Download Windows Setup**](https://github.com/SimplyMar/drumless-iem-studio/releases/download/v0.2.1/Drumless-IEM-Studio-Setup-0.2.1-win-x64.exe) · [Releases](https://github.com/SimplyMar/drumless-iem-studio/releases) · [Video demo](https://github.com/SimplyMar/drumless-iem-studio/releases/download/v0.2.1/Drumless-IEM-Studio-Demo.mp4) · [Listen to the IEM mix](docs/demo/media/carefree-iem.mp3) · [Panduan Bahasa Indonesia](docs/panduan-id.md)
+[**Download Windows Setup**](https://github.com/SimplyMar/drumless-iem-studio/releases/download/v0.2.2/Drumless-IEM-Studio-Setup-0.2.2-win-x64.exe) · [Releases](https://github.com/SimplyMar/drumless-iem-studio/releases) · [Video demo](https://github.com/SimplyMar/drumless-iem-studio/releases/download/v0.2.2/Drumless-IEM-Studio-Demo.mp4) · [Listen to the IEM mix](docs/demo/media/carefree-iem.mp3) · [Panduan Bahasa Indonesia](docs/panduan-id.md)
 
 ![The Carefree practice session, with backing, original drums, click, voice cues, and monitor mixer](docs/demo/media/studio.webp)
 
 ## Install on Windows
 
-1. Download and run **Drumless-IEM-Studio-Setup-0.2.1-win-x64.exe**. The installer is unsigned, so Windows may display a publisher prompt. The release includes SHA-256 checksums.
+1. Download and run **Drumless-IEM-Studio-Setup-0.2.2-win-x64.exe**. The installer is unsigned, so Windows may display a publisher prompt. The release includes SHA-256 checksums.
 2. Choose **Full setup with local AI** to import and process new songs. Setup downloads Python, CUDA libraries, models, and media tools automatically. This option needs Windows 10/11 x64, internet for setup, and an NVIDIA GPU with a CUDA-capable driver. Allow around **15 GB of free space** for downloads, the runtime, and practice sessions.
 3. Launch **Drumless IEM Studio** from Start. You can process local audio offline after setup. Importing from YouTube requires internet.
 4. Choose **Playback of saved sessions** to rehearse existing `.iem` files on a Windows PC without the AI runtime or CUDA.
@@ -51,7 +51,7 @@ A `.iem` session includes rendered audio, beat and section markers, voice cues, 
 ## Hear and see the output
 
 - [**Carefree IEM mix**](docs/demo/media/carefree-iem.mp3) · A 17-second mix of three actual export tracks. Listen for the spoken count-in followed by the backing track and click.
-- [**Carefree starter session**](https://github.com/SimplyMar/drumless-iem-studio/releases/download/v0.2.1/Carefree-Practice.iem) · Open it directly with **Open saved session…** to try the mixer and timeline.
+- [**Carefree starter session**](https://github.com/SimplyMar/drumless-iem-studio/releases/download/v0.2.2/Carefree-Practice.iem) · Open it directly with **Open saved session…** to try the mixer and timeline.
 - [**Validation results**](docs/validation.md) · REAPER exports, the “Go” break and re-entry timing, and saved-session playback.
 - [**What's new**](CHANGELOG.md) · Changes by version. Earlier Git tags are available for rollback.
 

@@ -12,6 +12,8 @@ os.environ.setdefault("HF_HOME", str(ROOT / "models" / "huggingface"))
 VOICE = ROOT / "models" / "piper" / "en_US-lessac-medium.onnx"
 BEAT = Path(os.environ["TORCH_HOME"]) / "hub" / "checkpoints" / "beat_this-final0.ckpt"
 SECTION_MODEL = "harmonix-all"
+SECTION_FILES = ROOT / "models" / "allinone"
+SECTION_REVISION = "379e5fd010b3fdd0ee8381ff8cbcfa51d70b5c19"
 
 
 def structure_package():
@@ -36,21 +38,47 @@ def device():
     return "cuda"
 
 
+def section_model(name, gpu):
+    import torch
+    from allin1.models.allinone import AllInOne
+    from allin1.models.loaders import NAME_TO_FILE, load_pretrained_model
+    from omegaconf import OmegaConf
+
+    path = SECTION_FILES / NAME_TO_FILE[name]
+    if not path.is_file():
+        return load_pretrained_model(name, device=gpu)
+    checkpoint = torch.load(path, map_location=gpu)
+    model = AllInOne(OmegaConf.create(checkpoint["config"])).to(gpu)
+    model.load_state_dict(checkpoint["state_dict"])
+    return model.eval()
+
+
 def provision():
     import shutil
     from urllib.request import urlopen
     from demucs.pretrained import get_model
     from beat_this.inference import File2Beats
+    from huggingface_hub import hf_hub_download
     from piper_tts import PiperVoice
 
     gpu = device()
     structure_package()
-    from allin1.models import load_pretrained_model
+    from allin1.models.loaders import ENSEMBLE_MODELS, NAME_TO_FILE
     print("Downloading Demucs model", flush=True)
     get_model("htdemucs")
     get_model("htdemucs_ft")
     print("Downloading All-In-One model", flush=True)
-    load_pretrained_model(SECTION_MODEL, device=gpu)
+    for name in ENSEMBLE_MODELS[SECTION_MODEL]:
+        filename = NAME_TO_FILE[name]
+        if not (SECTION_FILES / filename).is_file() and os.environ.get("HF_HUB_OFFLINE") != "1":
+            # A local directory avoids Hugging Face cache links on Windows.
+            hf_hub_download(
+                repo_id="taejunkim/allinone",
+                filename=filename,
+                revision=SECTION_REVISION,
+                local_dir=SECTION_FILES,
+            )
+        section_model(name, gpu)
     print("Downloading Beat This! model", flush=True)
     File2Beats(device=gpu, dbn=False)
     print("Downloading Piper voice", flush=True)
@@ -111,7 +139,6 @@ def analyze(source, stems, rhythm, output):
     gpu = device()
     structure_package()
     from allin1.config import HARMONIX_LABELS
-    from allin1.models import load_pretrained_model
     from allin1.models.loaders import ENSEMBLE_MODELS
     from allin1.postprocessing import postprocess_functional_structure
     from allin1.spectrogram import extract_spectrograms
@@ -127,7 +154,7 @@ def analyze(source, stems, rhythm, output):
     with torch.inference_mode():
         for index, fold in enumerate(folds, 1):
             print(f"All-In-One: section model {index}/{len(folds)}", flush=True)
-            model = load_pretrained_model(fold, device=gpu)
+            model = section_model(fold, gpu)
             config = model.cfg
             prediction = model(features)
             if boundary is None:

@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.2
+
+- First public Windows installer. Downloads All-In-One checkpoints as ordinary files so setup works on Windows volumes where the Hugging Face cache cannot create usable links.
+
 ## 0.2.1
 
 - Added a Windows installer with automatic local AI and tool provisioning, a playback-only option, a Start menu shortcut, and a runtime repair command.
