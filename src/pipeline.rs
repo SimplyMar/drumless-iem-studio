@@ -592,6 +592,7 @@ pub fn process(source: &Source, settings: Settings, report: &Reporter) -> Result
     let waves = tracks.each_ref().map(|audio| session::wave(audio));
     let mut session = Session {
         edited_grid: false,
+        grid_correction: None,
         title,
         rate: settings.rate,
         bits: settings.bits,

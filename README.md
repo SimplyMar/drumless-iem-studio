@@ -2,13 +2,13 @@
 
 **A Windows practice desk for drummers.** Turn a song into a drumless backing track, a tempo-mapped click, and spoken cues. Keep them together in your headphones or export them to REAPER.
 
-[**Download Windows Setup**](https://github.com/SimplyMar/drumless-iem-studio/releases/download/v0.4.0/Drumless-IEM-Studio-Setup-0.4.0-win-x64.exe) · [Releases](https://github.com/SimplyMar/drumless-iem-studio/releases) · [Video demo](https://github.com/SimplyMar/drumless-iem-studio/releases/download/v0.2.2/Drumless-IEM-Studio-Demo.mp4) · [Listen to the IEM mix](docs/demo/media/carefree-iem.mp3) · [Panduan Bahasa Indonesia](docs/panduan-id.md)
+[**Download Windows Setup**](https://github.com/SimplyMar/drumless-iem-studio/releases/download/v0.4.1/Drumless-IEM-Studio-Setup-0.4.1-win-x64.exe) · [Releases](https://github.com/SimplyMar/drumless-iem-studio/releases) · [Video demo](https://github.com/SimplyMar/drumless-iem-studio/releases/download/v0.2.2/Drumless-IEM-Studio-Demo.mp4) · [Listen to the IEM mix](docs/demo/media/carefree-iem.mp3) · [Panduan Bahasa Indonesia](docs/panduan-id.md)
 
 ![The Carefree practice session, with backing, original drums, click, voice cues, and monitor mixer](docs/demo/media/studio.webp)
 
 ## Install on Windows
 
-1. Download and run **Drumless-IEM-Studio-Setup-0.4.0-win-x64.exe**. The installer is unsigned, so Windows may display a publisher prompt. The release includes a SHA-256 checksum.
+1. Download and run **Drumless-IEM-Studio-Setup-0.4.1-win-x64.exe**. The installer is unsigned, so Windows may display a publisher prompt. The release includes a SHA-256 checksum.
 2. Choose **Full setup with local AI** to import and process new songs. Setup downloads Python, CUDA libraries, models, and media tools automatically. This option needs Windows 10/11 x64, internet for setup, and an NVIDIA GPU with a CUDA-capable driver. Allow around **15 GB of free space** for downloads, the runtime, and practice sessions.
 3. Launch **Drumless IEM Studio** from Start. You can process local audio offline after setup. Importing from YouTube requires internet.
 4. Choose **Playback of saved sessions** to rehearse existing `.iem` files on a Windows PC without the AI runtime or CUDA.
@@ -60,7 +60,7 @@ After the first save, the app autosaves practice progress on this computer every
 
 1. Zoom in and move the playhead to a downbeat. Choose **First beat here** to start bar 1 in 4/4, or use **Shift** to move the whole grid by a number of milliseconds.
 2. For local drift, move near the beat that needs correction and choose **Select nearest beat**. Move the playhead to where the beat should land and choose **Set anchor here**. Place anchors at two or more beats to adjust the timing between them.
-3. Choose **Render click & cues**. The original stems are reused, and Piper supplies any speech missing from the local cache. **Save session** keeps the corrected grid and newly rendered tracks.
+3. Choose **Render click & cues**. The original stems are reused, and Piper supplies any speech missing from the local cache. **Save session** keeps the applied anchors, corrected grid, and newly rendered tracks. After reopening the session, select any saved anchor in **Edit beat grid → Anchors** to adjust it.
 
 ## Hear and see the output
 

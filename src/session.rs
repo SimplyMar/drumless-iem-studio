@@ -71,6 +71,7 @@ pub struct Session {
     pub frames: usize,
     pub beats: Vec<Beat>,
     pub edited_grid: bool,
+    pub grid_correction: Option<std::sync::Arc<crate::grid::GridCorrection>>,
     pub markers: Vec<Marker>,
     pub tracks: [Audio; TRACKS],
     pub waves: [Vec<[f32; 2]>; TRACKS],

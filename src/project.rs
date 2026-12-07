@@ -1,5 +1,6 @@
 use crate::{
     audio::PlaybackProgress,
+    grid::GridCorrection,
     session::{self, Audio, Beat, Frame, Marker, Session, TRACKS},
 };
 use anyhow::{Context, Result, ensure};
@@ -9,6 +10,7 @@ use std::{
     fs::File,
     io::{BufReader, BufWriter, Read, Write},
     path::{Path, PathBuf},
+    sync::Arc,
 };
 
 // The versioned header precedes JSON metadata and seven interleaved stereo f32 tracks.
@@ -27,6 +29,8 @@ struct Metadata {
     beats: Vec<Beat>,
     #[serde(default)]
     edited_grid: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    grid_correction: Option<GridCorrection>,
     markers: Vec<Marker>,
     progress: PlaybackProgress,
 }
@@ -49,6 +53,7 @@ pub fn save(path: &Path, session: &Session, progress: PlaybackProgress) -> Resul
         frames: session.frames,
         beats: session.beats.clone(),
         edited_grid: session.edited_grid,
+        grid_correction: session.grid_correction.as_deref().cloned(),
         markers: session.markers.clone(),
         progress,
     })?;
@@ -96,6 +101,14 @@ pub fn inspect(path: &Path) -> Result<SessionInfo> {
     read_header(path).map(|(_, _, info)| info)
 }
 
+fn valid_beats(beats: &[Beat], duration: f64) -> bool {
+    beats.len() >= 2
+        && beats.windows(2).all(|pair| pair[0].time < pair[1].time)
+        && beats
+            .iter()
+            .all(|beat| (0.0..=duration).contains(&beat.time))
+}
+
 fn read_header(path: &Path) -> Result<(BufReader<File>, Metadata, SessionInfo)> {
     let path = path
         .canonicalize()
@@ -128,15 +141,7 @@ fn read_header(path: &Path) -> Result<(BufReader<File>, Metadata, SessionInfo)> 
             && [44_100, 48_000].contains(&metadata.rate)
             && [16, 24].contains(&metadata.bits)
             && (0.0..=duration).contains(&metadata.lead)
-            && metadata.beats.len() >= 2
-            && metadata
-                .beats
-                .windows(2)
-                .all(|pair| pair[0].time < pair[1].time)
-            && metadata
-                .beats
-                .iter()
-                .all(|beat| (0.0..=duration).contains(&beat.time))
+            && valid_beats(&metadata.beats, duration)
             && metadata
                 .markers
                 .iter()
@@ -148,6 +153,15 @@ fn read_header(path: &Path) -> Result<(BufReader<File>, Metadata, SessionInfo)> 
                 .all(|gain| (0.0..=2.0).contains(gain)),
         "Invalid session timing or mixer settings"
     );
+    if let Some(grid) = &metadata.grid_correction {
+        ensure!(
+            valid_beats(&grid.reference, duration),
+            "Invalid grid reference"
+        );
+        grid.edit
+            .apply(&grid.reference, duration)
+            .context("Invalid saved grid correction")?;
+    }
 
     let mut intervals: Vec<_> = metadata
         .beats
@@ -207,6 +221,7 @@ pub fn load(path: &Path) -> Result<(Session, PlaybackProgress, SessionInfo)> {
             frames: metadata.frames,
             beats: metadata.beats,
             edited_grid: metadata.edited_grid,
+            grid_correction: metadata.grid_correction.map(Arc::new),
             markers: metadata.markers,
             tracks,
             waves,
@@ -219,8 +234,8 @@ pub fn load(path: &Path) -> Result<(Session, PlaybackProgress, SessionInfo)> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::audio::Transport;
-    use std::sync::{Arc, atomic::Ordering::Relaxed};
+    use crate::{audio::Transport, grid::GridEdit};
+    use std::sync::atomic::Ordering::Relaxed;
 
     #[test]
     fn saved_session_restores_rendered_audio_and_practice_progress() {
@@ -231,6 +246,16 @@ mod tests {
             track[frames - 1] = [-0.15, index as f32 * -0.1];
             Audio::from(track)
         });
+        let reference: Vec<_> = (0..4)
+            .map(|index| Beat {
+                time: f64::from(index) * 0.02,
+                bar: 1,
+                count: index + 1,
+            })
+            .collect();
+        let mut edit = GridEdit::default();
+        edit.anchor(0, 0.005);
+        edit.anchor(3, 0.07);
         let session = Session {
             title: "Practice".into(),
             rate: 48_000,
@@ -238,18 +263,8 @@ mod tests {
             lead: 0.0,
             frames,
             edited_grid: true,
-            beats: vec![
-                Beat {
-                    time: 0.0,
-                    bar: 1,
-                    count: 1,
-                },
-                Beat {
-                    time: 0.05,
-                    bar: 1,
-                    count: 2,
-                },
-            ],
+            beats: edit.apply(&reference, frames as f64 / 48_000.0).unwrap(),
+            grid_correction: Some(Arc::new(GridCorrection { reference, edit })),
             markers: vec![Marker {
                 time: 0.05,
                 label: "Break".into(),
@@ -280,8 +295,18 @@ mod tests {
         assert_eq!(info.revision, inspect(&path).unwrap().revision);
         assert_eq!(opened.tracks, session.tracks);
         assert_eq!(opened.waves, session.waves);
-        assert_eq!(opened.beats[1].time, session.beats[1].time);
+        assert!((opened.beats[1].time - session.beats[1].time).abs() < 1e-12);
         assert!(opened.edited_grid);
+        let grid = opened.grid_correction.as_ref().unwrap();
+        assert_eq!(grid.edit.anchors.len(), 2);
+        assert_eq!(grid.edit.anchors.get(&0), Some(&0.005));
+        assert_eq!(grid.edit.anchors.get(&3), Some(&0.07));
+        let mut edit = grid.edit.clone();
+        edit.anchor(3, 0.065);
+        let moved = edit.apply(&grid.reference, opened.duration()).unwrap();
+        assert!((moved[1].time - 0.025).abs() < 1e-12);
+        assert!((moved[3].time - 0.065).abs() < 1e-12);
+        assert!((moved[0].time - 0.005).abs() < 1e-12);
         assert_eq!(opened.markers[0].label, "Break");
         assert!(opened.markers[0].cue && opened.markers[0].drum_event);
         let transport = Transport::new();

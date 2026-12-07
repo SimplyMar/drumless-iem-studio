@@ -3,9 +3,16 @@ use crate::{
     session::{self, Beat, Session},
 };
 use anyhow::{Result, bail, ensure};
+use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, sync::Arc};
 
-#[derive(Default)]
+#[derive(Clone, Serialize, Deserialize)]
+pub struct GridCorrection {
+    pub reference: Vec<Beat>,
+    pub edit: GridEdit,
+}
+
+#[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct GridEdit {
     pub shift_ms: f64,
     pub first_beat: Option<usize>,
@@ -39,7 +46,21 @@ impl GridEdit {
     }
 
     pub fn apply(&self, original: &[Beat], duration: f64) -> Result<Vec<Beat>> {
+        if self.is_empty() {
+            return Ok(original.to_vec());
+        }
         let song_start = original.partition_point(|beat| beat.bar < 0);
+        let song_index = |index| (song_start..original.len()).contains(&index);
+        ensure!(
+            self.shift_ms.is_finite()
+                && self.first_beat.is_none_or(song_index)
+                && self
+                    .anchors
+                    .iter()
+                    .all(|(&index, &target)| song_index(index)
+                        && (0.0..duration).contains(&(target + self.shift_ms / 1_000.0))),
+            "Keep timing anchors on song beats inside the timeline."
+        );
         let mut song: Vec<_> = original
             .iter()
             .enumerate()
@@ -87,10 +108,22 @@ impl GridEdit {
     }
 }
 
-pub fn render(session: &Session, beats: Vec<Beat>, report: &Reporter) -> Result<Arc<Session>> {
+pub fn reference(session: &Session) -> &[Beat] {
+    session
+        .grid_correction
+        .as_ref()
+        .map_or(&session.beats, |grid| &grid.reference)
+}
+
+pub fn render(session: &Session, edit: GridEdit, report: &Reporter) -> Result<Arc<Session>> {
+    let reference = reference(session);
     let mut updated = session.clone();
-    updated.beats = beats;
+    updated.beats = edit.apply(reference, updated.duration())?;
     updated.edited_grid = true;
+    updated.grid_correction = Some(Arc::new(GridCorrection {
+        reference: reference.to_vec(),
+        edit,
+    }));
     report(Progress {
         stage: "Beat grid",
         line: "Rendering click and cues".into(),
@@ -145,6 +178,7 @@ mod tests {
             frames: 9 * 48_000,
             beats: corrected,
             edited_grid: true,
+            grid_correction: None,
             markers: Vec::new(),
             tracks: std::array::from_fn(|_| Vec::new().into()),
             waves: Default::default(),

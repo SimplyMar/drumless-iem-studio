@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.4.1
+
+- Save applied beat anchors, grid shift, and first downbeat in the `.iem` session. Reopen **Edit beat grid** to adjust them and render again.
+
 ## 0.4.0
 
 - Edit the beat grid from the timeline. Set the first downbeat, shift the grid in milliseconds, and use timing anchors to correct drift. Render only the click and spoken cues using the existing stems.

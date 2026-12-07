@@ -641,8 +641,6 @@ impl Studio {
                 }
                 Event::Grid(result) => result.map(|session| {
                     self.state.session.store(Some(session));
-                    self.grid_edit = None;
-                    self.grid_selected = None;
                     self.notice = "Click and cues updated · Save session to keep grid edits".into();
                 }),
                 Event::Cues(result) => result.map(|(markers, audio)| {
@@ -980,13 +978,14 @@ impl Studio {
 
     fn grid_editor(&mut self, ui: &mut Ui, session: &Arc<Session>) {
         let cursor = self.time(session);
+        let reference = grid::reference(session);
+        let applied = session.grid_correction.as_ref().map(|grid| &grid.edit);
         let edit = self.grid_edit.as_mut().expect("open grid editor");
-        let nearest = session
-            .beats
+        let nearest = reference
             .iter()
             .enumerate()
             .filter(|(_, beat)| beat.bar >= 0)
-            .map(|(index, _)| (index, (edit.time(&session.beats, index) - cursor).abs()))
+            .map(|(index, _)| (index, (edit.time(reference, index) - cursor).abs()))
             .min_by(|a, b| a.1.total_cmp(&b.1))
             .map(|(index, _)| index);
         let mut jump = None;
@@ -1013,20 +1012,22 @@ impl Studio {
                             .suffix(" ms"),
                     )
                     .on_hover_text("Shift every beat and timing anchor together");
+                    let changed =
+                        applied.map_or_else(|| !edit.is_empty(), |applied| edit != applied);
                     if ui
-                        .add_enabled(!edit.is_empty(), action("Render click & cues"))
+                        .add_enabled(changed, action("Render click & cues"))
                         .clicked()
                     {
                         apply = true;
                     }
                     if ui
                         .add_enabled(
-                            !edit.is_empty() || self.grid_selected.is_some(),
+                            changed || self.grid_selected.is_some(),
                             Button::new("Reset draft"),
                         )
                         .clicked()
                     {
-                        *edit = GridEdit::default();
+                        *edit = applied.cloned().unwrap_or_default();
                         self.grid_selected = None;
                     }
                 });
@@ -1049,10 +1050,7 @@ impl Studio {
                     }
                     if let Some(index) = self.grid_selected {
                         ui.label(mono(
-                            format!(
-                                "Beat at {}",
-                                clock(edit.time(&session.beats, index).max(0.0))
-                            ),
+                            format!("Beat at {}", clock(edit.time(reference, index).max(0.0))),
                             AMBER,
                         ));
                     }
@@ -1063,7 +1061,7 @@ impl Studio {
                                 .max_height(220.0)
                                 .show(ui, |ui| {
                                     for &index in edit.anchors.keys() {
-                                        let at = edit.time(&session.beats, index);
+                                        let at = edit.time(reference, index);
                                         let label = if edit.first_beat == Some(index) {
                                             format!("{} · First beat", clock(at.max(0.0)))
                                         } else {
@@ -1092,22 +1090,17 @@ impl Studio {
                 });
             });
         });
-        let result = apply.then(|| edit.apply(&session.beats, session.duration()));
+        let draft = apply.then(|| edit.clone());
         if let Some(at) = jump {
             self.seek(session, at);
         }
-        if let Some(result) = result {
-            match result {
-                Ok(beats) => {
-                    let session = session.clone();
-                    self.state.playing.store(false, Relaxed);
-                    self.state.stop_sound_check();
-                    self.task(ui.ctx(), move |report| {
-                        Event::Grid(grid::render(&session, beats, report))
-                    });
-                }
-                Err(error) => self.error = Some(error.to_string()),
-            }
+        if let Some(draft) = draft {
+            let session = session.clone();
+            self.state.playing.store(false, Relaxed);
+            self.state.stop_sound_check();
+            self.task(ui.ctx(), move |report| {
+                Event::Grid(grid::render(&session, draft, report))
+            });
         }
     }
 
@@ -1166,7 +1159,12 @@ impl Studio {
                     )
                     .clicked()
                 {
-                    self.grid_edit = self.grid_edit.is_none().then(GridEdit::default);
+                    self.grid_edit = self.grid_edit.is_none().then(|| {
+                        s.grid_correction
+                            .as_ref()
+                            .map(|grid| grid.edit.clone())
+                            .unwrap_or_default()
+                    });
                     self.grid_selected = None;
                 }
                 if let Some(edit) = &self.edit {
@@ -1239,11 +1237,16 @@ impl Studio {
             );
         }
         let mut last = timeline.left() - 75.0;
+        let reference = grid::reference(s);
         let preview = self
             .grid_edit
             .as_ref()
-            .filter(|edit| !edit.is_empty())
-            .and_then(|edit| edit.apply(&s.beats, duration).ok());
+            .filter(|edit| {
+                s.grid_correction
+                    .as_ref()
+                    .map_or_else(|| !edit.is_empty(), |grid| *edit != &grid.edit)
+            })
+            .and_then(|edit| edit.apply(reference, duration).ok());
         let beats = preview.as_deref().unwrap_or(&s.beats);
         for beat in beats.iter().filter(|b| {
             (b.count == 1 || self.grid_edit.is_some()) && b.time >= start && b.time <= end
@@ -1273,7 +1276,7 @@ impl Studio {
         }
         if let Some(edit) = &self.grid_edit {
             for index in edit.anchors.keys().copied().chain(self.grid_selected) {
-                let at = x(edit.time(&s.beats, index));
+                let at = x(edit.time(reference, index));
                 plot.line_segment(
                     [pos2(at, all.top() + 26.0), pos2(at, all.bottom())],
                     Stroke::new(1.0_f32, AMBER),

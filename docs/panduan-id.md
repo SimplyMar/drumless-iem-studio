@@ -26,7 +26,7 @@ Lewat **Output → Sound Check IEM**, tes **Backing**, **Click**, dan **Voice cu
 
 1. Klik **Edit beat grid** di atas timeline. Geser playhead ke ketukan pertama, lalu pilih **First beat here** untuk menetapkan awal bar 1 dalam 4/4. Gunakan **Shift** untuk menggeser semua ketukan dalam milidetik.
 2. Kalau click mulai meleset, arahkan playhead ke ketukan grid yang ingin dikoreksi. Klik **Select nearest beat**, geser playhead ke posisi yang benar, lalu klik **Set anchor here**. Pasang anchor di beberapa titik untuk mengoreksi drift di antaranya.
-3. Klik **Render click & cues**, lalu **Save session**. App memakai ulang stem yang sudah dipisah. Piper dipakai jika ada ucapan yang belum tersedia di cache.
+3. Klik **Render click & cues**, lalu **Save session**. App menyimpan anchor dan grid hasil koreksi di file sesi. Setelah buka ulang, pilih anchor lewat **Edit beat grid → Anchors** untuk mengubahnya. App memakai ulang stem yang sudah dipisah. Piper dipakai jika ada ucapan yang belum tersedia di cache.
 
 ## Latihan dengan setlist
 
