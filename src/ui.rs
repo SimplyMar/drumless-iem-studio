@@ -4,6 +4,7 @@ use crate::{
     pipeline::{self, Progress, Settings, Source},
     project,
     session::{self, Audio, COLORS, Marker, NAMES, Session},
+    sound_check::Test,
 };
 use cpal::traits::StreamTrait;
 use eframe::egui::{
@@ -150,6 +151,7 @@ impl Studio {
     }
 
     fn switch_output(&mut self, ctx: &egui::Context, output: OutputDevice) -> anyhow::Result<()> {
+        self.state.stop_sound_check();
         let (tx, events) = mpsc::channel();
         let ctx = ctx.clone();
         let (stream, channels) = output.open(self.state.clone(), move |error| {
@@ -187,6 +189,8 @@ impl Studio {
     fn output_menu(&mut self, ui: &mut Ui) {
         let menu = ui.menu_button("Output", |ui| {
             ui.label(format!("Current output: {}", self.device));
+            ui.separator();
+            self.sound_check(ui);
             ui.separator();
             if ui.button("Windows default").clicked() {
                 ui.close_menu();
@@ -244,6 +248,68 @@ impl Studio {
                 Err(error) => self.notice = format!("Could not switch output: {error:#}"),
             }
         }
+    }
+
+    fn sound_check(&self, ui: &mut Ui) {
+        ui.label(RichText::new("Sound Check IEM").strong());
+        ui.label(RichText::new("Short test clips · max −30 dBFS").color(MUTED));
+        let available = self.stream.is_some() && self.audio_error.is_none();
+        let mut split = self.state.split.load(Relaxed) && self.channels >= 2;
+        if ui
+            .add_enabled(
+                available && self.channels >= 2,
+                egui::Checkbox::new(&mut split, "Live Split IEM"),
+            )
+            .changed()
+        {
+            self.state.set_split(split);
+        }
+        let check = self.state.sound_check.load_full();
+        let active = check.as_ref().is_some_and(|preview| preview.active());
+        let play = |ui: &mut Ui, test: Test| {
+            let playing = active && check.as_ref().is_some_and(|preview| preview.test == test);
+            if ui
+                .add_enabled(
+                    available && test.supported(self.channels, split),
+                    Button::new(test.label()).selected(playing),
+                )
+                .clicked()
+            {
+                self.state.start_sound_check(test, self.channels);
+            }
+        };
+        ui.horizontal(|ui| {
+            for test in [Test::Backing, Test::Click, Test::Cue] {
+                play(ui, test);
+            }
+        });
+        if split {
+            ui.horizontal(|ui| {
+                play(ui, Test::Foh);
+                play(ui, Test::Iem);
+            });
+        } else if available && self.channels == 1 {
+            ui.label(RichText::new("FOH / IEM tests require a stereo output.").color(MUTED));
+        }
+        ui.horizontal(|ui| {
+            if ui.add_enabled(active, Button::new("Stop test")).clicked() {
+                self.state.stop_sound_check();
+            }
+            if let Some(preview) = &check {
+                let [left, right] = preview.peaks();
+                let level = |peak: f32| {
+                    if peak > 0.0 {
+                        format!("{:.0} dBFS", audio::db(peak))
+                    } else {
+                        "—".into()
+                    }
+                };
+                ui.label(mono(
+                    format!("L {}  R {}", level(left), level(right)),
+                    MUTED,
+                ));
+            }
+        });
     }
 
     fn task(
@@ -435,6 +501,7 @@ impl Studio {
             self.error = result.err().map(|error| format!("{error:#}"));
         }
         if let Ok(error) = self.audio_events.try_recv() {
+            self.state.stop_sound_check();
             self.state.playing.store(false, Relaxed);
             self.stream = None;
             self.device = "No output connected".into();
@@ -456,6 +523,7 @@ impl Studio {
         if self.stream.is_none() || self.audio_error.is_some() {
             return;
         }
+        self.state.stop_sound_check();
         if self.state.cursor.load(Relaxed) >= s.frames as u64 {
             self.state.seek_to(0);
         }
@@ -712,7 +780,7 @@ impl Studio {
                                 ui.selectable_value(&mut split, true, "Live Split IEM");
                             });
                         });
-                    state.split.store(split, Relaxed);
+                    state.set_split(split);
                     ui.vertical(|ui| {
                         for (index, channel) in ["L", "R"].into_iter().enumerate() {
                             ui.horizontal(|ui| {
@@ -1305,6 +1373,19 @@ impl Studio {
                 ui.separator();
                 ui.label(mono(&self.notice, INK));
             }
+            if let Some(preview) = self
+                .state
+                .sound_check
+                .load()
+                .as_ref()
+                .filter(|preview| preview.active())
+            {
+                ui.separator();
+                ui.label(mono(
+                    format!("Sound Check · {}", preview.test.label()),
+                    AMBER,
+                ));
+            }
             if let Some(path) = &self.export_path
                 && ui.small_button("Show files").clicked()
                 && let Some(folder) = path.parent()
@@ -1388,6 +1469,9 @@ impl Studio {
 impl eframe::App for Studio {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.receive();
+        if ctx.input(|input| input.key_pressed(Key::Escape)) {
+            self.state.stop_sound_check();
+        }
         let session = self.state.session.load_full();
         if let Some(s) = &session {
             self.keyboard(ctx, s);
@@ -1414,6 +1498,12 @@ impl eframe::App for Studio {
                 }
             });
         if self.state.playing.load(Relaxed)
+            || self
+                .state
+                .sound_check
+                .load()
+                .as_ref()
+                .is_some_and(|preview| preview.active())
             || self
                 .state
                 .output_peaks

@@ -18,4 +18,6 @@
 
 Dalam **Live Split IEM**, kanal kiri membawa backing mono ke FOH, sedangkan kanal kanan membawa backing, click, dan cue untuk monitor. Drum asli ikut ke monitor kalau di-unmute. Pisahkan kanal kiri dan kanan di interface atau mixer.
 
+Lewat **Output → Sound Check IEM**, tes **Backing**, **Click**, dan **Voice cue** satu per satu di level rendah. Aktifkan **Live Split IEM** untuk tes **FOH left** atau **IEM right** secara terpisah. Nilai L/R menunjukkan puncak dari tes tersebut. Klip tes bisa diputar tanpa memuat lagu. Tekan **Stop test** atau **Esc** untuk berhenti.
+
 [Lihat screenshot dan dengarkan contoh](../README.md#hear-and-see-the-output).

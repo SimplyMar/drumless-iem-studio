@@ -1,4 +1,5 @@
 use crate::session::{Frame, Session, TRACKS};
+use crate::sound_check::{Preview, Test};
 use anyhow::{Context, Result, bail};
 use arc_swap::ArcSwapOption;
 use cpal::{
@@ -28,6 +29,7 @@ pub struct PlaybackProgress {
 
 pub struct Transport {
     pub session: ArcSwapOption<Session>,
+    pub sound_check: ArcSwapOption<Preview>,
     pub playing: AtomicBool,
     pub split: AtomicBool,
     pub expanded: AtomicBool,
@@ -47,6 +49,7 @@ impl Transport {
     pub fn new() -> Self {
         Self {
             session: ArcSwapOption::empty(),
+            sound_check: ArcSwapOption::empty(),
             playing: false.into(),
             split: false.into(),
             expanded: false.into(),
@@ -64,6 +67,7 @@ impl Transport {
     }
 
     pub fn install(&self, session: Arc<Session>) {
+        self.stop_sound_check();
         self.playing.store(false, Relaxed);
         self.looping.store(false, Relaxed);
         self.loop_a.store(0, Relaxed);
@@ -78,8 +82,29 @@ impl Transport {
     }
 
     pub fn stop(&self) {
+        self.stop_sound_check();
         self.playing.store(false, Relaxed);
         self.seek_to(0);
+    }
+
+    pub fn start_sound_check(&self, test: Test, channels: u16) {
+        let split = self.split.load(Relaxed) && channels >= 2;
+        if test.supported(channels, split) {
+            let preview = Arc::new(Preview::new(test, split));
+            self.playing.store(false, Relaxed);
+            self.sound_check.store(Some(preview));
+        }
+    }
+
+    pub fn stop_sound_check(&self) {
+        self.sound_check.store(None);
+    }
+
+    pub fn set_split(&self, split: bool) {
+        if self.split.load(Relaxed) != split {
+            self.stop_sound_check();
+            self.split.store(split, Relaxed);
+        }
     }
 
     pub fn progress(&self) -> PlaybackProgress {
@@ -105,7 +130,7 @@ impl Transport {
         self.loop_a.store(a, Relaxed);
         self.loop_b.store(b, Relaxed);
         self.looping.store(progress.looping && a < b, Relaxed);
-        self.split.store(progress.split, Relaxed);
+        self.set_split(progress.split);
         self.expanded.store(progress.expanded, Relaxed);
         self.mute_mask.store(progress.mute_mask, Relaxed);
         self.solo_mask.store(progress.solo_mask, Relaxed);
@@ -196,7 +221,12 @@ where
             }
             let mut peaks = [0.0_f32; TRACKS];
             let mut outputs = [0.0_f32; 2];
-            if let Some(session) = session.as_ref().filter(|_| transport.playing.load(Relaxed)) {
+            let check = transport.sound_check.load();
+            if let Some(preview) = check.as_ref().filter(|preview| preview.active()) {
+                outputs = preview.render(data, channels, output_rate);
+            } else if let Some(session) =
+                session.as_ref().filter(|_| transport.playing.load(Relaxed))
+            {
                 let mix = Mix::snapshot(&transport);
                 let step = f64::from(session.rate) / output_rate;
                 let a = transport.loop_a.load(Relaxed) as f64;
@@ -217,19 +247,7 @@ where
                     for (peak, value) in outputs.iter_mut().zip(signal) {
                         *peak = peak.max(value.abs());
                     }
-                    if channels == 1 {
-                        // Preserve the music-only feed if the default device is mono.
-                        let mono = if mix.split {
-                            signal[0]
-                        } else {
-                            (signal[0] + signal[1]) * 0.5
-                        };
-                        output[0] = T::from_sample(mono.clamp(-1.0, 1.0));
-                    } else {
-                        output[0] = T::from_sample(signal[0].clamp(-1.0, 1.0));
-                        output[1] = T::from_sample(signal[1].clamp(-1.0, 1.0));
-                        output[2..].fill(T::EQUILIBRIUM);
-                    }
+                    write_frame(output, signal, mix.split);
                 }
                 if transport.seek.load(Relaxed) == NO_SEEK {
                     transport
@@ -252,6 +270,36 @@ where
         errors,
         None,
     )?)
+}
+
+pub(crate) fn write_frame<T: SizedSample + FromSample<f32>>(
+    output: &mut [T],
+    [left, right]: Frame,
+    split: bool,
+) -> Frame {
+    let (left, right) = if output.len() == 1 {
+        // Preserve the music-only feed if the default device is mono in Live Split.
+        (if split { left } else { (left + right) * 0.5 }, 0.0)
+    } else {
+        (left, right)
+    };
+    let left = left.clamp(-1.0, 1.0);
+    let right = right.clamp(-1.0, 1.0);
+    output[0] = T::from_sample(left);
+    if output.len() >= 2 {
+        output[1] = T::from_sample(right);
+        output[2..].fill(T::EQUILIBRIUM);
+    }
+    [left, right]
+}
+
+pub(crate) fn route_mix(music: Frame, monitor: Frame, split: bool) -> Frame {
+    if split {
+        let backing = (music[0] + music[1]) * 0.5;
+        [backing, backing + (monitor[0] + monitor[1]) * 0.5]
+    } else {
+        [music[0] + monitor[0], music[1] + monitor[1]]
+    }
 }
 
 struct Mix {
@@ -312,12 +360,7 @@ impl Mix {
             }
         }
         peaks[0] = peaks[0].max(music[0].abs()).max(music[1].abs());
-        if self.split {
-            let backing = (music[0] + music[1]) * 0.5;
-            [backing, backing + (monitor[0] + monitor[1]) * 0.5]
-        } else {
-            [music[0] + monitor[0], music[1] + monitor[1]]
-        }
+        route_mix(music, monitor, self.split)
     }
 }
 
@@ -393,5 +436,32 @@ mod tests {
         }
         state.mute_mask.fetch_or(1, Relaxed);
         assert_eq!(Mix::snapshot(&state).frame(&s, 0.0, &mut peaks), [0.0; 2]);
+    }
+
+    #[test]
+    fn sound_check_pauses_at_the_playhead_and_respects_device_and_routing_changes() {
+        let state = Transport::new();
+        state.install(Arc::new(session()));
+        state.seek_to(1);
+        state.playing.store(true, Relaxed);
+        let progress = state.progress();
+
+        state.start_sound_check(Test::Foh, 2);
+        assert!(state.sound_check.load().is_none());
+        assert!(state.playing.load(Relaxed));
+        state.start_sound_check(Test::Cue, 2);
+        assert!(state.sound_check.load().as_ref().unwrap().active());
+        assert!(!state.playing.load(Relaxed));
+        assert_eq!(state.progress(), progress);
+
+        state.set_split(true);
+        assert!(state.sound_check.load().is_none());
+        state.start_sound_check(Test::Iem, 1);
+        assert!(state.sound_check.load().is_none());
+        state.start_sound_check(Test::Iem, 2);
+        assert_eq!(state.sound_check.load().as_ref().unwrap().test, Test::Iem);
+        state.stop_sound_check();
+        assert_eq!(state.progress().cursor, progress.cursor);
+        assert!(!state.playing.load(Relaxed));
     }
 }

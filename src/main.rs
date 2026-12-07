@@ -5,6 +5,7 @@ mod export;
 mod pipeline;
 mod project;
 mod session;
+mod sound_check;
 mod ui;
 
 use anyhow::{Context, Result};

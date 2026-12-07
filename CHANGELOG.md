@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.3.0
+
+- Added **Sound Check IEM** to the Output menu. Play short backing, metronome, and voice cue samples at a fixed ceiling of −30 dBFS.
+- In Live Split IEM, test the left FOH and right IEM channels individually and check their output peaks. The samples work with no song loaded and in the playback-only installation.
+
 ## 0.2.2
 
 - First public Windows installer. Downloads All-In-One checkpoints as ordinary files so setup works on Windows volumes where the Hugging Face cache cannot create usable links.

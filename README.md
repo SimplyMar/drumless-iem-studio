@@ -2,13 +2,13 @@
 
 **A Windows practice desk for drummers.** Turn a song into a drumless backing track, a tempo-mapped click, and spoken cues. Keep them together in your headphones or export them to REAPER.
 
-[**Download Windows Setup**](https://github.com/SimplyMar/drumless-iem-studio/releases/download/v0.2.2/Drumless-IEM-Studio-Setup-0.2.2-win-x64.exe) · [Releases](https://github.com/SimplyMar/drumless-iem-studio/releases) · [Video demo](https://github.com/SimplyMar/drumless-iem-studio/releases/download/v0.2.2/Drumless-IEM-Studio-Demo.mp4) · [Listen to the IEM mix](docs/demo/media/carefree-iem.mp3) · [Panduan Bahasa Indonesia](docs/panduan-id.md)
+[**Download Windows Setup**](https://github.com/SimplyMar/drumless-iem-studio/releases/download/v0.3.0/Drumless-IEM-Studio-Setup-0.3.0-win-x64.exe) · [Releases](https://github.com/SimplyMar/drumless-iem-studio/releases) · [Video demo](https://github.com/SimplyMar/drumless-iem-studio/releases/download/v0.2.2/Drumless-IEM-Studio-Demo.mp4) · [Listen to the IEM mix](docs/demo/media/carefree-iem.mp3) · [Panduan Bahasa Indonesia](docs/panduan-id.md)
 
 ![The Carefree practice session, with backing, original drums, click, voice cues, and monitor mixer](docs/demo/media/studio.webp)
 
 ## Install on Windows
 
-1. Download and run **Drumless-IEM-Studio-Setup-0.2.2-win-x64.exe**. The installer is unsigned, so Windows may display a publisher prompt. The release includes SHA-256 checksums.
+1. Download and run **Drumless-IEM-Studio-Setup-0.3.0-win-x64.exe**. The installer is unsigned, so Windows may display a publisher prompt. The release includes a SHA-256 checksum.
 2. Choose **Full setup with local AI** to import and process new songs. Setup downloads Python, CUDA libraries, models, and media tools automatically. This option needs Windows 10/11 x64, internet for setup, and an NVIDIA GPU with a CUDA-capable driver. Allow around **15 GB of free space** for downloads, the runtime, and practice sessions.
 3. Launch **Drumless IEM Studio** from Start. You can process local audio offline after setup. Importing from YouTube requires internet.
 4. Choose **Playback of saved sessions** to rehearse existing `.iem` files on a Windows PC without the AI runtime or CUDA.
@@ -21,6 +21,7 @@ If a download times out, open **Set up or repair local AI** from Start. Find the
 | --- | --- |
 | Load a song | **Session → Import song**. Pick a WAV, FLAC, or MP3, or paste a YouTube link you are authorized to use. Follow progress in **Activity**. |
 | Send audio to your IEM | Plug in your headphones or interface, open **Output**, and select the matching Windows device. In **Stereo Practice**, you hear the monitor mix in both ears. |
+| Confirm your output | In **Output → Sound Check IEM**, play **Backing**, **Click**, or **Voice cue** at a fixed ceiling of −30 dBFS. Enable **Live Split IEM** for separate **FOH left** and **IEM right** tests. |
 | Change the mix | Backing, original drums, click, and voice have independent faders, mute, and solo. Expand the Music lane to mix bass, vocals, and other instruments individually. |
 | Repeat a passage | Put the playhead at each end and use **Set A**, **Set B**, then **Loop**. Space plays or pauses, and the arrow keys seek by two seconds. |
 | Edit a cue | Select a section flag and choose **Edit marker**, drag a flag to move it, or choose **Add marker** at the playhead. The voice track updates after the edit. |
@@ -36,6 +37,10 @@ If a download times out, open **Set up or repair local AI** from Start. Find the
 ![Live Split IEM selected with left and right assignments above the mixer](docs/demo/media/live-split.webp)
 
 With **Live Split IEM**, the selected device uses the **left** channel for mono backing to FOH and the **right** channel for backing, click, cues, and reference drums when unmuted. Route those two channels separately on your audio interface or mixer. Choose **Stereo Practice** for ordinary headphone listening.
+
+Sound Check uses short built-in clips and works with an empty session. It pauses any current song at its playhead. Each test ends automatically, and **Stop test** or **Esc** cancels it. The L/R readout shows the peak reached by that test. The test spoken sample was synthesized with [Piper LJ Speech](https://huggingface.co/rhasspy/piper-voices/blob/main/en/en_US/ljspeech/medium/MODEL_CARD).
+
+![Sound Check IEM with the IEM right test active and a signal on the right channel only](docs/sound-check.webp)
 
 </details>
 
