@@ -4,10 +4,11 @@ use crate::{
 };
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::{
     fs::File,
     io::{BufReader, BufWriter, Read, Write},
-    path::Path,
+    path::{Path, PathBuf},
 };
 
 // The versioned header precedes JSON metadata and seven interleaved stereo f32 tracks.
@@ -24,11 +25,22 @@ struct Metadata {
     lead: f64,
     frames: usize,
     beats: Vec<Beat>,
+    #[serde(default)]
+    edited_grid: bool,
     markers: Vec<Marker>,
     progress: PlaybackProgress,
 }
 
-pub fn save(path: &Path, session: &Session, progress: PlaybackProgress) -> Result<()> {
+#[derive(Clone, Serialize, Deserialize)]
+pub struct SessionInfo {
+    pub path: PathBuf,
+    pub revision: String,
+    pub title: String,
+    pub duration: f64,
+    pub bpm: f64,
+}
+
+pub fn save(path: &Path, session: &Session, progress: PlaybackProgress) -> Result<SessionInfo> {
     let metadata = serde_json::to_vec(&Metadata {
         title: session.title.clone(),
         rate: session.rate,
@@ -36,6 +48,7 @@ pub fn save(path: &Path, session: &Session, progress: PlaybackProgress) -> Resul
         lead: session.lead,
         frames: session.frames,
         beats: session.beats.clone(),
+        edited_grid: session.edited_grid,
         markers: session.markers.clone(),
         progress,
     })?;
@@ -76,12 +89,20 @@ pub fn save(path: &Path, session: &Session, progress: PlaybackProgress) -> Resul
     staged
         .persist(path)
         .with_context(|| format!("Save {}", path.display()))?;
-    Ok(())
+    inspect(path)
 }
 
-pub fn load(path: &Path) -> Result<(Session, PlaybackProgress)> {
-    let file = File::open(path).with_context(|| format!("Open {}", path.display()))?;
-    let file_size = file.metadata()?.len();
+pub fn inspect(path: &Path) -> Result<SessionInfo> {
+    read_header(path).map(|(_, _, info)| info)
+}
+
+fn read_header(path: &Path) -> Result<(BufReader<File>, Metadata, SessionInfo)> {
+    let path = path
+        .canonicalize()
+        .with_context(|| format!("Open {}", path.display()))?;
+    let file = File::open(&path).with_context(|| format!("Open {}", path.display()))?;
+    let file_metadata = file.metadata()?;
+    let file_size = file_metadata.len();
     let mut reader = BufReader::new(file);
     let mut header = [0; 12];
     reader
@@ -128,6 +149,35 @@ pub fn load(path: &Path) -> Result<(Session, PlaybackProgress)> {
         "Invalid session timing or mixer settings"
     );
 
+    let mut intervals: Vec<_> = metadata
+        .beats
+        .windows(2)
+        .filter(|pair| pair[0].bar >= 0)
+        .map(|pair| pair[1].time - pair[0].time)
+        .collect();
+    if intervals.is_empty() {
+        intervals.push(metadata.beats[1].time - metadata.beats[0].time);
+    }
+    let mut revision = Sha256::new();
+    revision.update(&bytes);
+    revision.update(file_size.to_le_bytes());
+    if let Ok(modified) = file_metadata.modified()
+        && let Ok(since_epoch) = modified.duration_since(std::time::UNIX_EPOCH)
+    {
+        revision.update(since_epoch.as_nanos().to_le_bytes());
+    }
+    let info = SessionInfo {
+        path,
+        revision: format!("{:x}", revision.finalize()),
+        title: metadata.title.clone(),
+        duration: (duration - metadata.lead).max(0.0),
+        bpm: 60.0 / session::median(&mut intervals),
+    };
+    Ok((reader, metadata, info))
+}
+
+pub fn load(path: &Path) -> Result<(Session, PlaybackProgress, SessionInfo)> {
+    let (mut reader, metadata, info) = read_header(path)?;
     let mut tracks = Vec::<Audio>::with_capacity(TRACKS);
     let mut bytes = [0; BLOCK_FRAMES * FRAME_BYTES];
     for _ in 0..TRACKS {
@@ -156,11 +206,13 @@ pub fn load(path: &Path) -> Result<(Session, PlaybackProgress)> {
             lead: metadata.lead,
             frames: metadata.frames,
             beats: metadata.beats,
+            edited_grid: metadata.edited_grid,
             markers: metadata.markers,
             tracks,
             waves,
         },
         metadata.progress,
+        info,
     ))
 }
 
@@ -185,6 +237,7 @@ mod tests {
             bits: 24,
             lead: 0.0,
             frames,
+            edited_grid: true,
             beats: vec![
                 Beat {
                     time: 0.0,
@@ -223,10 +276,12 @@ mod tests {
         progress.cursor = 600;
         save(&path, &session, progress).unwrap();
 
-        let (opened, recalled) = load(&path).unwrap();
+        let (opened, recalled, info) = load(&path).unwrap();
+        assert_eq!(info.revision, inspect(&path).unwrap().revision);
         assert_eq!(opened.tracks, session.tracks);
         assert_eq!(opened.waves, session.waves);
         assert_eq!(opened.beats[1].time, session.beats[1].time);
+        assert!(opened.edited_grid);
         assert_eq!(opened.markers[0].label, "Break");
         assert!(opened.markers[0].cue && opened.markers[0].drum_event);
         let transport = Transport::new();

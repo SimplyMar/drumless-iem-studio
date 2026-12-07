@@ -62,6 +62,7 @@ pub struct Beat {
     pub count: u32,
 }
 
+#[derive(Clone)]
 pub struct Session {
     pub title: String,
     pub rate: u32,
@@ -69,6 +70,7 @@ pub struct Session {
     pub lead: f64,
     pub frames: usize,
     pub beats: Vec<Beat>,
+    pub edited_grid: bool,
     pub markers: Vec<Marker>,
     pub tracks: [Audio; TRACKS],
     pub waves: [Vec<[f32; 2]>; TRACKS],
@@ -156,7 +158,7 @@ pub fn wave(audio: &[Frame]) -> Vec<[f32; 2]> {
         .collect()
 }
 
-fn median(values: &mut [f64]) -> f64 {
+pub(crate) fn median(values: &mut [f64]) -> f64 {
     values.sort_by(f64::total_cmp);
     (values[(values.len() - 1) / 2] + values[values.len() / 2]) * 0.5
 }
@@ -534,6 +536,24 @@ pub fn markers(
 }
 
 pub fn cue_time(session: &Session, transition: f64) -> Option<f64> {
+    let song = &session.beats[session.beats.partition_point(|beat| beat.bar < 0)..];
+    let first_song_beat = song.first().map_or(session.lead, |beat| beat.time);
+    if session.edited_grid {
+        // Keep markers at their audio times and announce on the matching beat of the previous bar.
+        let beat = song.iter().min_by(|a, b| {
+            (a.time - transition)
+                .abs()
+                .total_cmp(&(b.time - transition).abs())
+        })?;
+        let prior = song.partition_point(|candidate| candidate.bar < beat.bar);
+        let time = song[..prior]
+            .iter()
+            .rev()
+            .take_while(|candidate| candidate.bar == beat.bar - 1)
+            .find(|candidate| candidate.count <= beat.count)
+            .map_or(first_song_beat, |candidate| candidate.time);
+        return (transition - time >= 0.20).then_some(time);
+    }
     let downbeats: Vec<f64> = session
         .beats
         .iter()
@@ -547,11 +567,6 @@ pub fn cue_time(session: &Session, transition: f64) -> Option<f64> {
         240.0 / session.bpm_at(transition)
     };
     // Section cues must leave room for the spoken count-in.
-    let first_song_beat = session
-        .beats
-        .iter()
-        .find(|b| b.bar >= 0)
-        .map_or(session.lead, |b| b.time);
     let time = (transition - previous_bar).max(first_song_beat);
     (transition - time >= 0.20).then_some(time)
 }

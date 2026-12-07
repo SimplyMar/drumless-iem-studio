@@ -19,4 +19,10 @@ All 69 measured clicks from 2:50 through 3:24 matched the export's 120 BPM grid,
 
 The Windows app saved “Go” at 1:39.534 with an active loop and click muted. After importing “Carefree,” reopening the saved “Go” session restored the playhead, loop, and mixer without analysis. The sample mix and downloadable session use only the CC-licensed “Carefree” recording.
 
+## v0.4.0 · beat grid and saved practice
+
+- A +120 ms grid shift on a test copy of “Go” produced click starts at the expected samples on all 64 beats through the break. The corrected grid scheduled “Break” and “Drums in” at 2:50.120 and 3:22.120 in source time. Both audio onsets were within 4.4 ms of their scheduled samples. The section markers kept their source times, and checksums matched for all five stem tracks.
+- A Windows setlist opened “Carefree” (97 BPM, 0:26) and “Go” (120 BPM, 4:21) with **Next song**. Both were existing `.iem` files.
+- After an app restart, **Resume** restored “Carefree” at 0:09.652 with its loop enabled and click muted. The `.iem` checksum matched the original. This was also verified in the playback-only installation.
+
 “Carefree” by Kevin MacLeod ([source](https://www.incompetech.com/music/royalty-free/index.html?isrc=USUAN1400037)), [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). The excerpts are shortened and processed.

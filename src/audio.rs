@@ -389,6 +389,7 @@ mod tests {
         ]
         .map(|frame| Arc::from([frame; 2]));
         Session {
+            edited_grid: false,
             title: "Routing fixture".into(),
             rate: 48_000,
             bits: 24,

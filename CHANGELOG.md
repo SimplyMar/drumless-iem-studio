@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.4.0
+
+- Edit the beat grid from the timeline. Set the first downbeat, shift the grid in milliseconds, and use timing anchors to correct drift. Render only the click and spoken cues using the existing stems.
+- Build a setlist from saved sessions, see song duration and BPM, change song order, and open the next song with one button.
+- Resume from Recent Sessions on the start screen. The app autosaves the playhead, loop, and mixer in a small local library file.
+
 ## 0.3.0
 
 - Added **Sound Check IEM** to the Output menu. Play short backing, metronome, and voice cue samples at a fixed ceiling of −30 dBFS.

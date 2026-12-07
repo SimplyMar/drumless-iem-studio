@@ -1,8 +1,10 @@
 use crate::{
     audio::{self, OutputDevice, PlaybackProgress, Transport},
     export,
+    grid::{self, GridEdit},
+    library,
     pipeline::{self, Progress, Settings, Source},
-    project,
+    project::{self, SessionInfo},
     session::{self, Audio, COLORS, Marker, NAMES, Session},
     sound_check::Test,
 };
@@ -15,7 +17,7 @@ use std::{
     path::PathBuf,
     sync::{Arc, atomic::Ordering::Relaxed, mpsc},
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 const CHASSIS: Color32 = Color32::from_rgb(25, 26, 28);
@@ -28,13 +30,16 @@ const MUTED: Color32 = Color32::from_rgb(185, 182, 174);
 const AMBER: Color32 = Color32::from_rgb(245, 194, 114);
 const RED: Color32 = Color32::from_rgb(255, 154, 135);
 const HEAD: f32 = 184.0;
+const AUTOSAVE_INTERVAL: Duration = Duration::from_secs(4);
 
 enum Event {
     Outputs(anyhow::Result<Vec<OutputDevice>>),
     Progress(Progress),
     Loaded(anyhow::Result<Box<Session>>),
-    Opened(anyhow::Result<(Box<Session>, PlaybackProgress, PathBuf)>),
-    Saved(anyhow::Result<PathBuf>),
+    Opened(anyhow::Result<(Box<Session>, PlaybackProgress, SessionInfo)>),
+    Saved(anyhow::Result<SessionInfo>),
+    Setlist(Vec<anyhow::Result<SessionInfo>>),
+    Grid(anyhow::Result<Arc<Session>>),
     Cues(anyhow::Result<(Vec<Marker>, Audio)>),
     Export(anyhow::Result<PathBuf>),
 }
@@ -57,7 +62,13 @@ pub struct Studio {
     tx: mpsc::Sender<Event>,
     rx: mpsc::Receiver<Event>,
     settings: Settings,
-    project_path: Option<PathBuf>,
+    project: Option<SessionInfo>,
+    library: library::Store,
+    next_autosave: Instant,
+    library_error: Option<String>,
+    show_setlist: bool,
+    grid_edit: Option<GridEdit>,
+    grid_selected: Option<usize>,
     url: String,
     source: Option<Source>,
     busy: bool,
@@ -118,7 +129,16 @@ impl Studio {
             tx,
             rx,
             settings,
-            project_path: None,
+            project: None,
+            library: library::Store::open(
+                pipeline::root().join("session-library.json"),
+                cc.egui_ctx.clone(),
+            ),
+            next_autosave: Instant::now() + AUTOSAVE_INTERVAL,
+            library_error: None,
+            show_setlist: false,
+            grid_edit: None,
+            grid_selected: None,
             url: String::new(),
             source: None,
             busy: false,
@@ -336,7 +356,7 @@ impl Studio {
     }
 
     fn load(&mut self, ctx: &egui::Context, source: Source) {
-        self.state.stop();
+        self.pause_for_load();
         self.edit = None;
         let retry = source.clone();
         let settings = self.settings;
@@ -354,6 +374,25 @@ impl Studio {
         else {
             return;
         };
+        self.open_path(ctx, path);
+    }
+
+    fn save_progress(&mut self) {
+        if let Some(project) = &self.project
+            && self.library.data.record(project, self.state.progress())
+        {
+            self.library.persist();
+        }
+    }
+
+    fn pause_for_load(&mut self) {
+        self.state.playing.store(false, Relaxed);
+        self.state.stop_sound_check();
+        self.save_progress();
+    }
+
+    fn open_path(&mut self, ctx: &egui::Context, path: PathBuf) {
+        self.pause_for_load();
         self.task(ctx, move |report| {
             report(Progress {
                 stage: "Opening session",
@@ -365,25 +404,125 @@ impl Studio {
                 fraction: None,
             });
             Event::Opened(
-                project::load(&path).map(|(session, progress)| (Box::new(session), progress, path)),
+                project::load(&path)
+                    .map(|(session, progress, info)| (Box::new(session), progress, info)),
             )
         });
     }
 
-    fn save_project(&mut self, ctx: &egui::Context, session: Arc<Session>, save_as: bool) {
-        let path = self.project_path.clone().filter(|_| !save_as).or_else(|| {
-            rfd::FileDialog::new()
-                .set_title("Save IEM session")
-                .set_file_name("Session.iem")
-                .add_filter("IEM session", &["iem"])
-                .save_file()
+    fn add_to_setlist(&mut self, ctx: &egui::Context) {
+        let Some(paths) = rfd::FileDialog::new()
+            .set_title("Add saved sessions to setlist")
+            .add_filter("IEM session", &["iem"])
+            .pick_files()
+        else {
+            return;
+        };
+        self.task(ctx, move |_| {
+            Event::Setlist(paths.iter().map(|path| project::inspect(path)).collect())
         });
+    }
+
+    fn setlist(&mut self, ui: &mut Ui) {
+        ui.heading("Setlist");
+        if ui
+            .add_enabled(!self.busy, Button::new("Add saved sessions…"))
+            .clicked()
+        {
+            self.add_to_setlist(ui.ctx());
+        }
+        if self.library.data.setlist.is_empty() {
+            ui.label(
+                RichText::new("Add .iem sessions in the order you want to play them.").color(MUTED),
+            );
+        }
+        let len = self.library.data.setlist.len();
+        let mut open = None;
+        let mut reorder = None;
+        let mut remove = None;
+        egui::ScrollArea::vertical().show(ui, |ui| {
+            for (index, item) in self.library.data.setlist.iter().enumerate() {
+                let active = self.project.as_ref().is_some_and(|p| p.path == item.path);
+                deck().show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.horizontal(|ui| {
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if ui
+                                .add_enabled(!self.busy, Button::new("Remove").small())
+                                .clicked()
+                            {
+                                remove = Some(index);
+                            }
+                            ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                                if ui
+                                    .add_enabled(
+                                        !self.busy,
+                                        Button::new(&item.title).selected(active).truncate(),
+                                    )
+                                    .on_hover_text(item.path.display().to_string())
+                                    .clicked()
+                                {
+                                    open = Some(item.path.clone());
+                                }
+                            });
+                        });
+                    });
+                    ui.horizontal(|ui| {
+                        ui.label(mono(session_details(item), MUTED));
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if ui
+                                .add_enabled(
+                                    !self.busy && index + 1 < len,
+                                    Button::new("Down").small(),
+                                )
+                                .clicked()
+                            {
+                                reorder = Some((index, index + 1));
+                            }
+                            if ui
+                                .add_enabled(!self.busy && index > 0, Button::new("Up").small())
+                                .clicked()
+                            {
+                                reorder = Some((index, index - 1));
+                            }
+                        });
+                    });
+                });
+            }
+        });
+        if let Some(path) = open {
+            self.open_path(ui.ctx(), path);
+        }
+        if let Some((from, to)) = reorder {
+            self.library.data.setlist.swap(from, to);
+            self.library.persist();
+        }
+        if let Some(index) = remove {
+            self.library.data.setlist.remove(index);
+            self.library.persist();
+        }
+    }
+
+    fn save_project(&mut self, ctx: &egui::Context, session: Arc<Session>, save_as: bool) {
+        let path = self
+            .project
+            .as_ref()
+            .filter(|_| !save_as)
+            .map(|p| p.path.clone())
+            .or_else(|| {
+                rfd::FileDialog::new()
+                    .set_title("Save IEM session")
+                    .set_file_name("Session.iem")
+                    .add_filter("IEM session", &["iem"])
+                    .save_file()
+            });
         let Some(mut path) = path else {
             return;
         };
         if path.extension().is_none() {
             path.set_extension("iem");
         }
+        self.save_progress();
         let progress = self.state.progress();
         self.task(ctx, move |report| {
             report(Progress {
@@ -395,14 +534,16 @@ impl Studio {
                     .into_owned(),
                 fraction: None,
             });
-            Event::Saved(project::save(&path, &session, progress).map(|()| path))
+            Event::Saved(project::save(&path, &session, progress))
         });
     }
 
     fn install_session(&mut self, session: Box<Session>) {
         self.state.install(Arc::from(session));
         self.source = None;
-        self.project_path = None;
+        self.project = None;
+        self.grid_edit = None;
+        self.grid_selected = None;
         self.selected = None;
         self.edit = None;
         self.drag = None;
@@ -439,7 +580,18 @@ impl Studio {
         });
     }
 
+    fn remember_project(&mut self, project: SessionInfo) {
+        self.library.data.remember(&project);
+        self.library.data.record(&project, self.state.progress());
+        self.library.persist();
+        self.project = Some(project);
+        self.next_autosave = Instant::now() + AUTOSAVE_INTERVAL;
+    }
+
     fn receive(&mut self) {
+        if let Some(error) = self.library.errors.try_iter().last() {
+            self.library_error = Some(error);
+        }
         while let Ok(event) = self.rx.try_recv() {
             let result = match event {
                 Event::Outputs(result) => {
@@ -457,37 +609,49 @@ impl Studio {
                     continue;
                 }
                 Event::Loaded(result) => result.map(|session| {
+                    self.save_progress();
                     self.install_session(session);
                     self.notice = "Session ready".into();
                 }),
-                Event::Opened(result) => result.map(|(session, progress, path)| {
+                Event::Opened(result) => result.map(|(session, progress, project)| {
+                    self.save_progress();
+                    let progress = self.library.data.progress(&project).unwrap_or(progress);
                     let frames = session.frames as u64;
                     self.install_session(session);
                     self.state.restore_progress(progress, frames);
-                    self.project_path = Some(path);
+                    self.remember_project(project);
                     self.notice = "Saved session opened".into();
                 }),
-                Event::Saved(result) => result.map(|path| {
-                    self.project_path = Some(path);
+                Event::Saved(result) => result.map(|project| {
+                    self.remember_project(project);
                     self.notice = "Session saved".into();
+                }),
+                Event::Setlist(results) => {
+                    let mut error = None;
+                    for result in results {
+                        match result {
+                            Ok(project) => self.library.data.add(project),
+                            Err(failure) => {
+                                error.get_or_insert(failure);
+                            }
+                        }
+                    }
+                    self.library.persist();
+                    error.map_or(Ok(()), Err)
+                }
+                Event::Grid(result) => result.map(|session| {
+                    self.state.session.store(Some(session));
+                    self.grid_edit = None;
+                    self.grid_selected = None;
+                    self.notice = "Click and cues updated · Save session to keep grid edits".into();
                 }),
                 Event::Cues(result) => result.map(|(markers, audio)| {
                     if let Some(s) = self.state.session.load_full() {
-                        let mut tracks = s.tracks.clone();
-                        let mut waves = s.waves.clone();
-                        waves[3] = session::wave(&audio);
-                        tracks[3] = audio;
-                        self.state.session.store(Some(Arc::new(Session {
-                            title: s.title.clone(),
-                            rate: s.rate,
-                            bits: s.bits,
-                            lead: s.lead,
-                            frames: s.frames,
-                            beats: s.beats.clone(),
-                            markers,
-                            tracks,
-                            waves,
-                        })));
+                        let mut updated = (*s).clone();
+                        updated.markers = markers;
+                        updated.waves[3] = session::wave(&audio);
+                        updated.tracks[3] = audio;
+                        self.state.session.store(Some(Arc::new(updated)));
                     }
                     self.notice = "Markers and cues updated".into();
                 }),
@@ -567,7 +731,7 @@ impl Studio {
                 }
                 ui.separator();
                 ui.add_enabled_ui(session.is_some(), |ui| {
-                    let label = if self.project_path.is_some() {
+                    let label = if self.project.is_some() {
                         "Save session"
                     } else {
                         "Save session…"
@@ -578,7 +742,7 @@ impl Studio {
                         ui.close_menu();
                         self.save_project(ui.ctx(), session.clone(), false);
                     }
-                    if self.project_path.is_some()
+                    if self.project.is_some()
                         && ui.button("Save session as…").clicked()
                         && let Some(session) = session
                     {
@@ -695,6 +859,18 @@ impl Studio {
                 self.settings_menu(ui);
                 self.output_menu(ui);
                 self.session_menu(ui, session);
+                ui.toggle_value(&mut self.show_setlist, "Setlist");
+                if !self.library.data.setlist.is_empty() {
+                    let next = self.library.data.next(self.project.as_ref());
+                    let button = ui
+                        .add_enabled(!self.busy && next.is_some(), Button::new("Next song"))
+                        .on_hover_text(next.map_or("End of setlist", |item| &item.title));
+                    if button.clicked()
+                        && let Some(item) = next
+                    {
+                        self.open_path(ui.ctx(), item.path.clone());
+                    }
+                }
             });
         });
     }
@@ -802,6 +978,139 @@ impl Studio {
         });
     }
 
+    fn grid_editor(&mut self, ui: &mut Ui, session: &Arc<Session>) {
+        let cursor = self.time(session);
+        let edit = self.grid_edit.as_mut().expect("open grid editor");
+        let nearest = session
+            .beats
+            .iter()
+            .enumerate()
+            .filter(|(_, beat)| beat.bar >= 0)
+            .map(|(index, _)| (index, (edit.time(&session.beats, index) - cursor).abs()))
+            .min_by(|a, b| a.1.total_cmp(&b.1))
+            .map(|(index, _)| index);
+        let mut jump = None;
+        let mut apply = false;
+        deck().show(ui, |ui| {
+            ui.add_enabled_ui(!self.busy, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(RichText::new("Beat grid").strong());
+                    if ui
+                        .add_enabled(nearest.is_some(), Button::new("First beat here"))
+                        .on_hover_text("Move the nearest beat here and start bar 1 in 4/4")
+                        .clicked()
+                        && let Some(index) = nearest
+                    {
+                        edit.first_beat = Some(index);
+                        edit.anchor(index, cursor);
+                        self.grid_selected = Some(index);
+                    }
+                    ui.add(
+                        egui::DragValue::new(&mut edit.shift_ms)
+                            .speed(1.0)
+                            .range(-5_000.0..=5_000.0)
+                            .prefix("Shift ")
+                            .suffix(" ms"),
+                    )
+                    .on_hover_text("Shift every beat and timing anchor together");
+                    if ui
+                        .add_enabled(!edit.is_empty(), action("Render click & cues"))
+                        .clicked()
+                    {
+                        apply = true;
+                    }
+                    if ui
+                        .add_enabled(
+                            !edit.is_empty() || self.grid_selected.is_some(),
+                            Button::new("Reset draft"),
+                        )
+                        .clicked()
+                    {
+                        *edit = GridEdit::default();
+                        self.grid_selected = None;
+                    }
+                });
+                ui.horizontal_wrapped(|ui| {
+                    if ui
+                        .add_enabled(nearest.is_some(), Button::new("Select nearest beat"))
+                        .clicked()
+                    {
+                        self.grid_selected = nearest;
+                    }
+                    if ui
+                        .add_enabled(self.grid_selected.is_some(), Button::new("Set anchor here"))
+                        .on_hover_text(
+                            "Move the playhead to the correct time, then anchor the selected beat",
+                        )
+                        .clicked()
+                        && let Some(index) = self.grid_selected
+                    {
+                        edit.anchor(index, cursor);
+                    }
+                    if let Some(index) = self.grid_selected {
+                        ui.label(mono(
+                            format!(
+                                "Beat at {}",
+                                clock(edit.time(&session.beats, index).max(0.0))
+                            ),
+                            AMBER,
+                        ));
+                    }
+                    ui.add_enabled_ui(!edit.anchors.is_empty(), |ui| {
+                        ui.menu_button(format!("Anchors ({})", edit.anchors.len()), |ui| {
+                            let mut remove = None;
+                            egui::ScrollArea::vertical()
+                                .max_height(220.0)
+                                .show(ui, |ui| {
+                                    for &index in edit.anchors.keys() {
+                                        let at = edit.time(&session.beats, index);
+                                        let label = if edit.first_beat == Some(index) {
+                                            format!("{} · First beat", clock(at.max(0.0)))
+                                        } else {
+                                            clock(at.max(0.0))
+                                        };
+                                        ui.horizontal(|ui| {
+                                            if ui.button(label).clicked() {
+                                                self.grid_selected = Some(index);
+                                                jump = Some(at);
+                                                ui.close_menu();
+                                            }
+                                            if ui.small_button("Remove").clicked() {
+                                                remove = Some(index);
+                                            }
+                                        });
+                                    }
+                                });
+                            if let Some(index) = remove {
+                                edit.anchors.remove(&index);
+                                if edit.first_beat == Some(index) {
+                                    edit.first_beat = None;
+                                }
+                            }
+                        });
+                    });
+                });
+            });
+        });
+        let result = apply.then(|| edit.apply(&session.beats, session.duration()));
+        if let Some(at) = jump {
+            self.seek(session, at);
+        }
+        if let Some(result) = result {
+            match result {
+                Ok(beats) => {
+                    let session = session.clone();
+                    self.state.playing.store(false, Relaxed);
+                    self.state.stop_sound_check();
+                    self.task(ui.ctx(), move |report| {
+                        Event::Grid(grid::render(&session, beats, report))
+                    });
+                }
+                Err(error) => self.error = Some(error.to_string()),
+            }
+        }
+    }
+
     fn arrangement(&mut self, ui: &mut Ui, s: &Arc<Session>) {
         let duration = s.duration();
         let marker_popup = ui.make_persistent_id("marker-editor");
@@ -850,6 +1159,16 @@ impl Studio {
                     });
                     ui.memory_mut(|memory| memory.open_popup(marker_popup));
                 }
+                if ui
+                    .add_enabled(
+                        !self.busy,
+                        Button::new("Edit beat grid").selected(self.grid_edit.is_some()),
+                    )
+                    .clicked()
+                {
+                    self.grid_edit = self.grid_edit.is_none().then(GridEdit::default);
+                    self.grid_selected = None;
+                }
                 if let Some(edit) = &self.edit {
                     let anchor = if edit.index.is_some() {
                         &edit_button
@@ -868,6 +1187,9 @@ impl Studio {
                     .show_value(false)
                     .text("Timeline offset"),
             );
+        }
+        if self.grid_edit.is_some() {
+            self.grid_editor(ui, s);
         }
         let start = self.offset;
         let end = start + span;
@@ -917,17 +1239,28 @@ impl Studio {
             );
         }
         let mut last = timeline.left() - 75.0;
-        for beat in s
-            .beats
-            .iter()
-            .filter(|b| b.count == 1 && b.time >= start && b.time <= end)
-        {
+        let preview = self
+            .grid_edit
+            .as_ref()
+            .filter(|edit| !edit.is_empty())
+            .and_then(|edit| edit.apply(&s.beats, duration).ok());
+        let beats = preview.as_deref().unwrap_or(&s.beats);
+        for beat in beats.iter().filter(|b| {
+            (b.count == 1 || self.grid_edit.is_some()) && b.time >= start && b.time <= end
+        }) {
             let at = x(beat.time);
             plot.line_segment(
                 [pos2(at, all.top() + 26.0), pos2(at, all.bottom())],
-                Stroke::new(1.0_f32, GRID),
+                Stroke::new(
+                    1.0_f32,
+                    if beat.count == 1 {
+                        GRID
+                    } else {
+                        Color32::from_rgb(32, 33, 36)
+                    },
+                ),
             );
-            if at - last >= 72.0 {
+            if beat.count == 1 && at - last >= 72.0 {
                 plot.text(
                     pos2(at + 4.0, all.top() + 35.0),
                     Align2::LEFT_CENTER,
@@ -936,6 +1269,15 @@ impl Studio {
                     MUTED,
                 );
                 last = at;
+            }
+        }
+        if let Some(edit) = &self.grid_edit {
+            for index in edit.anchors.keys().copied().chain(self.grid_selected) {
+                let at = x(edit.time(&s.beats, index));
+                plot.line_segment(
+                    [pos2(at, all.top() + 26.0), pos2(at, all.bottom())],
+                    Stroke::new(1.0_f32, AMBER),
+                );
             }
         }
 
@@ -1285,9 +1627,45 @@ impl Studio {
         });
     }
 
+    fn recent_sessions(&mut self, ui: &mut Ui) {
+        ui.heading("Recent Sessions");
+        let mut open = None;
+        egui::ScrollArea::vertical().show(ui, |ui| {
+            for item in &self.library.data.recent {
+                deck().show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if ui
+                                .button("Resume")
+                                .on_hover_text(item.path.display().to_string())
+                                .clicked()
+                            {
+                                open = Some(item.path.clone());
+                            }
+                            ui.label(mono(session_details(item), MUTED));
+                            ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                                ui.add(
+                                    egui::Label::new(RichText::new(&item.title).strong())
+                                        .truncate(),
+                                );
+                            });
+                        });
+                    });
+                });
+            }
+        });
+        if let Some(path) = open {
+            self.open_path(ui.ctx(), path);
+        }
+    }
+
     fn empty(&mut self, ui: &mut Ui) {
         let width = ui.available_width().min(600.0);
-        ui.add_space((ui.available_height() * 0.27).min(176.0));
+        ui.add_space(if self.busy || self.library.data.recent.is_empty() {
+            (ui.available_height() * 0.27).min(176.0)
+        } else {
+            35.0
+        });
         ui.vertical_centered(|ui| {
             if self.busy {
                 ui.label(
@@ -1323,11 +1701,21 @@ impl Studio {
                 );
                 ui.add_space(14.0);
                 ui.allocate_ui(vec2(width, 80.0), |ui| self.import_form(ui));
+                if !self.library.data.recent.is_empty() {
+                    ui.allocate_ui_with_layout(
+                        vec2(width, ui.available_height()),
+                        Layout::top_down(Align::Min),
+                        |ui| self.recent_sessions(ui),
+                    );
+                }
             }
         });
     }
 
     fn status(&mut self, ui: &mut Ui, session: Option<&Session>) {
+        if let Some(error) = self.library_error.as_deref() {
+            ui.colored_label(RED, error);
+        }
         if let Some(error) = self.error.clone() {
             ui.horizontal(|ui| {
                 ui.add(
@@ -1487,6 +1875,13 @@ impl eframe::App for Studio {
                 .frame(base(8.0))
                 .show(ctx, |ui| self.mixer(ui));
         }
+        if self.show_setlist {
+            egui::SidePanel::right("setlist")
+                .resizable(false)
+                .exact_width(276.0)
+                .frame(base(12.0))
+                .show(ctx, |ui| self.setlist(ui));
+        }
         egui::CentralPanel::default()
             .frame(base(12.0))
             .show(ctx, |ui| {
@@ -1497,6 +1892,14 @@ impl eframe::App for Studio {
                     self.empty(ui);
                 }
             });
+        if self.project.is_some() {
+            let now = Instant::now();
+            if now >= self.next_autosave {
+                self.save_progress();
+                self.next_autosave = now + AUTOSAVE_INTERVAL;
+            }
+            ctx.request_repaint_after(self.next_autosave.saturating_duration_since(now));
+        }
         if self.state.playing.load(Relaxed)
             || self
                 .state
@@ -1515,12 +1918,28 @@ impl eframe::App for Studio {
     }
 }
 
+impl Drop for Studio {
+    fn drop(&mut self) {
+        self.pause_for_load();
+    }
+}
+
 fn visible_tracks(expanded: bool) -> &'static [usize] {
     if expanded {
         &[0, 4, 5, 6, 1, 2, 3]
     } else {
         &[0, 1, 2, 3]
     }
+}
+
+fn session_details(session: &SessionInfo) -> String {
+    let seconds = session.duration.round() as u64;
+    format!(
+        "{}:{:02} · {:.0} BPM",
+        seconds / 60,
+        seconds % 60,
+        session.bpm
+    )
 }
 
 fn option<T: Copy + PartialEq>(ui: &mut Ui, label: &str, value: &mut T, choices: [(T, &str); 2]) {

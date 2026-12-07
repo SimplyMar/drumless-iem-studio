@@ -591,6 +591,7 @@ pub fn process(source: &Source, settings: Settings, report: &Reporter) -> Result
     ];
     let waves = tracks.each_ref().map(|audio| session::wave(audio));
     let mut session = Session {
+        edited_grid: false,
         title,
         rate: settings.rate,
         bits: settings.bits,
@@ -633,11 +634,13 @@ pub fn render_cues(session: &Session, markers: &[Marker], report: &Reporter) -> 
         .beats
         .get(count_in.len())
         .map_or(session.lead, |b| b.time);
-    for (i, word) in ["One", "Two", "Three", "Four"].into_iter().enumerate() {
-        let beat = count_in.len().saturating_sub(4) + i;
-        if let Some(beat_time) = count_in.get(beat) {
+    for beat in count_in.len().saturating_sub(4)..count_in.len() {
+        let beat_time = count_in[beat];
+        if let Some(word) =
+            ["One", "Two", "Three", "Four"].get(beat_time.count.saturating_sub(1) as usize)
+        {
             let next = count_in.get(beat + 1).map_or(first_song_beat, |b| b.time);
-            placements.push((word.into(), beat_time.time, next));
+            placements.push(((*word).into(), beat_time.time, next));
         }
     }
     let mut transitions: Vec<_> = markers

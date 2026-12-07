@@ -2,6 +2,8 @@
 
 mod audio;
 mod export;
+mod grid;
+mod library;
 mod pipeline;
 mod project;
 mod session;

@@ -2,13 +2,13 @@
 
 **A Windows practice desk for drummers.** Turn a song into a drumless backing track, a tempo-mapped click, and spoken cues. Keep them together in your headphones or export them to REAPER.
 
-[**Download Windows Setup**](https://github.com/SimplyMar/drumless-iem-studio/releases/download/v0.3.0/Drumless-IEM-Studio-Setup-0.3.0-win-x64.exe) · [Releases](https://github.com/SimplyMar/drumless-iem-studio/releases) · [Video demo](https://github.com/SimplyMar/drumless-iem-studio/releases/download/v0.2.2/Drumless-IEM-Studio-Demo.mp4) · [Listen to the IEM mix](docs/demo/media/carefree-iem.mp3) · [Panduan Bahasa Indonesia](docs/panduan-id.md)
+[**Download Windows Setup**](https://github.com/SimplyMar/drumless-iem-studio/releases/download/v0.4.0/Drumless-IEM-Studio-Setup-0.4.0-win-x64.exe) · [Releases](https://github.com/SimplyMar/drumless-iem-studio/releases) · [Video demo](https://github.com/SimplyMar/drumless-iem-studio/releases/download/v0.2.2/Drumless-IEM-Studio-Demo.mp4) · [Listen to the IEM mix](docs/demo/media/carefree-iem.mp3) · [Panduan Bahasa Indonesia](docs/panduan-id.md)
 
 ![The Carefree practice session, with backing, original drums, click, voice cues, and monitor mixer](docs/demo/media/studio.webp)
 
 ## Install on Windows
 
-1. Download and run **Drumless-IEM-Studio-Setup-0.3.0-win-x64.exe**. The installer is unsigned, so Windows may display a publisher prompt. The release includes a SHA-256 checksum.
+1. Download and run **Drumless-IEM-Studio-Setup-0.4.0-win-x64.exe**. The installer is unsigned, so Windows may display a publisher prompt. The release includes a SHA-256 checksum.
 2. Choose **Full setup with local AI** to import and process new songs. Setup downloads Python, CUDA libraries, models, and media tools automatically. This option needs Windows 10/11 x64, internet for setup, and an NVIDIA GPU with a CUDA-capable driver. Allow around **15 GB of free space** for downloads, the runtime, and practice sessions.
 3. Launch **Drumless IEM Studio** from Start. You can process local audio offline after setup. Importing from YouTube requires internet.
 4. Choose **Playback of saved sessions** to rehearse existing `.iem` files on a Windows PC without the AI runtime or CUDA.
@@ -25,8 +25,9 @@ If a download times out, open **Set up or repair local AI** from Start. Find the
 | Change the mix | Backing, original drums, click, and voice have independent faders, mute, and solo. Expand the Music lane to mix bass, vocals, and other instruments individually. |
 | Repeat a passage | Put the playhead at each end and use **Set A**, **Set B**, then **Loop**. Space plays or pauses, and the arrow keys seek by two seconds. |
 | Edit a cue | Select a section flag and choose **Edit marker**, drag a flag to move it, or choose **Add marker** at the playhead. The voice track updates after the edit. |
-| Adjust the pulse | In **Settings**, try **Double-time** if the detector follows the song at half tempo. Settings also control the count-in and separation model. |
-| Save your place | Choose **Session → Save session…**. Reopen it with **Session → Open saved session…**. |
+| Correct the beat grid | Use **Edit beat grid** above the timeline. For half-tempo detection on new imports, use **Settings → Double-time**. |
+| Save your place | Save the song once with **Session → Save session…**, then use **Recent Sessions → Resume** from the start screen. |
+| Rehearse a set | Open **Setlist**, add saved sessions, and order them with **Up** and **Down**. Click a song or use **Next song**. |
 | Export to REAPER | Choose **Session → Export to Reaper…**. Open the generated `.rpp` and keep the seven WAVs beside it. |
 
 <details>
@@ -51,7 +52,15 @@ Sound Check uses short built-in clips and works with an empty session. It pauses
 
 A `.iem` session includes rendered audio, beat and section markers, voice cues, the playhead, loop, and mixer settings. It reopens without the original audio or another AI pass. Long sessions can take several hundred MB. The output device is a separate app preference.
 
+After the first save, the app autosaves practice progress on this computer every four seconds and when you switch sessions or close the app. The app stores that progress in its session library without rewriting the `.iem` audio. Use **Save session** to embed the latest settings or rendered track changes in the portable file. **Next song** loads the next entry paused, at its saved position.
+
 </details>
+
+## Correct the beat grid
+
+1. Zoom in and move the playhead to a downbeat. Choose **First beat here** to start bar 1 in 4/4, or use **Shift** to move the whole grid by a number of milliseconds.
+2. For local drift, move near the beat that needs correction and choose **Select nearest beat**. Move the playhead to where the beat should land and choose **Set anchor here**. Place anchors at two or more beats to adjust the timing between them.
+3. Choose **Render click & cues**. The original stems are reused, and Piper supplies any speech missing from the local cache. **Save session** keeps the corrected grid and newly rendered tracks.
 
 ## Hear and see the output
 
